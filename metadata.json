@@ -1,0 +1,6 @@
+{
+  "name": "Crest Foam Mattress Investment",
+  "description": "Official Crest Foam Mattress manufacturing & distribution investment platform featuring VIP 1-10 midnight yield plans, UGX funding rules, and 25-2-1 referral commissions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,131 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --color-crest-50: #f0f9ff;
+  --color-crest-100: #e0f2fe;
+  --color-crest-600: #0284c7;
+  --color-crest-700: #0369a1;
+  --color-crest-900: #0c4a6e;
+}
+
+@layer base {
+  :root {
+    --crest-canvas: #f8fafc;
+    --crest-surface: #ffffff;
+    --crest-ink: #0f172a;
+    --crest-muted: #475569;
+    --crest-accent: #0284c7;
+    --crest-accent-dark: #0369a1;
+    --crest-border: #e2e8f0;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    background-color: var(--crest-canvas);
+    color: var(--crest-ink);
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+  }
+
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--crest-accent);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .crest-app-backdrop {
+    background-color: #f4faff;
+    background-image:
+      radial-gradient(circle at 12% 8%, rgba(56, 189, 248, 0.14) 0%, transparent 40%),
+      radial-gradient(circle at 88% 90%, rgba(2, 132, 199, 0.1) 0%, transparent 42%);
+  }
+
+  .crest-auth-backdrop {
+    background: linear-gradient(160deg, #e0f2fe 0%, #f8fafc 48%, #e0f2fe 100%);
+  }
+
+  .crest-hero-surface {
+    background-image:
+      radial-gradient(circle at 88% 14%, rgba(2, 132, 199, 0.08) 0%, transparent 42%),
+      radial-gradient(circle at 12% 85%, rgba(14, 165, 233, 0.06) 0%, transparent 38%);
+  }
+
+  .crest-panel-elevated {
+    background-color: var(--crest-surface);
+    border: 1px solid var(--crest-border);
+    box-shadow:
+      0 1px 2px rgba(15, 23, 42, 0.04),
+      0 10px 30px -12px rgba(15, 23, 42, 0.08);
+  }
+
+  .crest-table-header {
+    background: linear-gradient(180deg, #f1f5f9 0%, #e2e8f0 100%);
+  }
+
+  .crest-range {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 8px;
+    border-radius: 9999px;
+    background: #e2e8f0;
+  }
+
+  .crest-range::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 20px;
+    height: 20px;
+    border-radius: 9999px;
+    background: #0284c7;
+    border: 2px solid #ffffff;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25);
+    cursor: pointer;
+    transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+  }
+
+  .crest-range::-webkit-slider-thumb:hover {
+    background: #0369a1;
+    transform: scale(1.08);
+  }
+
+  .crest-range::-moz-range-thumb {
+    width: 20px;
+    height: 20px;
+    border-radius: 9999px;
+    background: #0284c7;
+    border: 2px solid #ffffff;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25);
+    cursor: pointer;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
