@@ -70,7 +70,20 @@ interface AuthenticatedRequest extends Request {
 
 const PORT = Number(process.env.PORT) || 3000;
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
-const OBPAY_BASE_URL = (process.env.OBPAY_BASE_URL || 'https://obpay.online').replace(/\/+$/, '');
+function resolveObPayBaseUrl(raw?: string): string {
+  const cleaned = (raw || '').trim().replace(/\/+$/, '');
+  if (!cleaned) return 'https://obpay.online/api/public/v1';
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.hostname === 'obpay.online' || parsed.hostname.endsWith('.obpay.online')) {
+      return `${parsed.origin}/api/public/v1`;
+    }
+  } catch {
+    return 'https://obpay.online/api/public/v1';
+  }
+  return 'https://obpay.online/api/public/v1';
+}
+const OBPAY_BASE_URL = resolveObPayBaseUrl(process.env.OBPAY_BASE_URL);
 
 const accountsById = new Map<string, InvestorAccount>();
 const accountIdByPhone = new Map<string, string>();
@@ -78,6 +91,23 @@ const pendingPayments = new Map<string, PendingPayment>();
 
 function nowLabel(): string {
   return new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+}
+
+function normalizeUgandaMsisdn(raw: string): string | null {
+  const digits = raw.replace(/[\s()-]+/g, '').replace(/^\+/, '');
+  if (/^07\d{8}$/.test(digits)) {
+    return `256${digits.slice(1)}`;
+  }
+  if (/^7\d{8}$/.test(digits)) {
+    return `256${digits}`;
+  }
+  if (/^2567\d{8}$/.test(digits)) {
+    return digits;
+  }
+  if (/^\d{10,13}$/.test(digits)) {
+    return digits;
+  }
+  return null;
 }
 
 function hashPassword(password: string): string {
@@ -232,7 +262,7 @@ async function verifyObPayTransaction(
   reference: string,
   expectedAmount: number
 ): Promise<{ verified: boolean; reason?: string }> {
-  const apiKey = process.env.OBPAY_API_KEY;
+  const apiKey = process.env.OBPAY_API_KEY?.trim();
   if (!apiKey) {
     return { verified: false, reason: 'OBPay API key is not configured.' };
   }
@@ -242,34 +272,48 @@ async function verifyObPayTransaction(
 
   try {
     const response = await fetch(
-      `${OBPAY_BASE_URL}/v1/transactions/${encodeURIComponent(reference)}`,
+      `${OBPAY_BASE_URL}/transactions/${encodeURIComponent(reference)}`,
       {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${apiKey}`,
-          'x-api-key': apiKey,
           'Content-Type': 'application/json',
         },
       }
     );
 
-    if (!response.ok) {
-      return { verified: false, reason: 'Unable to verify transaction with OBPay.' };
-    }
-
-    const body = (await response.json()) as {
+    const rawText = await response.text();
+    let body: {
+      success?: boolean;
       status?: string;
+      error?: string;
       data?: {
         status?: string;
         currency?: string;
         reference?: string;
         amount?: number;
       };
-    };
+    } = {};
+    try {
+      body = JSON.parse(rawText);
+    } catch {
+      return { verified: false, reason: 'Invalid response from OBPay status check.' };
+    }
+
+    if (!response.ok) {
+      return { verified: false, reason: body.error || 'Unable to verify transaction with OBPay.' };
+    }
 
     const txStatus = (body.data?.status || body.status || '').toLowerCase();
     const txCurrency = (body.data?.currency || 'UGX').toUpperCase();
     const txAmount = Number(body.data?.amount ?? 0);
+
+    if (txStatus === 'pending') {
+      return {
+        verified: false,
+        reason: 'Payment is still pending. Approve the Mobile Money PIN prompt on your phone, then check again.',
+      };
+    }
 
     if (
       (txStatus !== 'successful' && txStatus !== 'success' && txStatus !== 'completed') ||
@@ -582,63 +626,91 @@ export async function createApiApp() {
         : 'MTN MoMo';
 
     const plan = body.planId ? VIP_PLANS.find((p) => p.id === body.planId) : undefined;
-    const txRef = `OBP-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-    const apiKey = process.env.OBPAY_API_KEY;
-    const customerPhone =
-      typeof body.phone === 'string' && body.phone.trim().length >= 9
+    const txRef = `OBP-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const apiKey = process.env.OBPAY_API_KEY?.trim();
+    const rawPhone =
+      typeof body.phone === 'string' && body.phone.trim().length > 0
         ? body.phone.trim()
-        : account.phone.replace(/\s+/g, '');
+        : account.phone;
+    const normalizedPhone = normalizeUgandaMsisdn(rawPhone);
+    if (provider !== 'Card / Bank' && !normalizedPhone) {
+      res.status(400).json({
+        error: 'Enter a valid Ugandan Mobile Money number (e.g., 0772000111 or +256772000111).',
+      });
+      return;
+    }
+    const customerPhone = normalizedPhone ?? rawPhone.replace(/\s+/g, '');
 
     if (apiKey) {
       try {
         const redirectBase = getSafeRedirectBase(req);
-        const obPayResponse = await fetch(`${OBPAY_BASE_URL}/v1/collect`, {
+        const collectPayload: Record<string, unknown> = {
+          reference: txRef,
+          amount,
+          currency: 'UGX',
+          customer_name: account.name || 'Crest Investor',
+          callback_url: `${redirectBase}/api/payments/webhook`,
+          redirect_url: `${redirectBase}/?payment_ref=${encodeURIComponent(txRef)}`,
+          description: plan
+            ? `Crest Foam ${plan.level} (${plan.mattressLine})`
+            : 'Crest Foam Wallet Deposit',
+        };
+        if (provider === 'Card / Bank') {
+          collectPayload.payment_method = 'card';
+          if (normalizedPhone) collectPayload.phone_number = customerPhone;
+        } else {
+          collectPayload.phone_number = customerPhone;
+        }
+
+        const obPayResponse = await fetch(`${OBPAY_BASE_URL}/collect`, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${apiKey}`,
-            'x-api-key': apiKey,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({
-            reference: txRef,
-            amount,
-            currency: 'UGX',
-            network:
-              provider === 'MTN MoMo'
-                ? 'MTN'
-                : provider === 'Airtel Money'
-                ? 'AIRTEL'
-                : 'CARD',
-            phone: customerPhone,
-            callback_url: `${redirectBase}/?payment_ref=${encodeURIComponent(txRef)}`,
-            description: plan
-              ? `Crest Foam ${plan.level} (${plan.mattressLine})`
-              : 'Crest Foam Wallet Deposit',
-          }),
+          body: JSON.stringify(collectPayload),
         });
 
-        const obPayData = (await obPayResponse.json()) as {
+        const rawText = await obPayResponse.text();
+        let obPayData: {
+          success?: boolean;
           status?: string;
           message?: string;
-          payment_link?: string;
-          checkout_url?: string;
-          data?: { payment_link?: string; checkout_url?: string; link?: string; reference?: string };
-        };
-
-        const remoteLink =
-          obPayData.data?.payment_link ||
-          obPayData.data?.checkout_url ||
-          obPayData.data?.link ||
-          obPayData.payment_link ||
-          obPayData.checkout_url;
-
-        if (!obPayResponse.ok) {
+          error?: string;
+          data?: {
+            reference?: string;
+            status?: string;
+            prompt_sent?: boolean;
+            message?: string;
+            checkout_url?: string | null;
+          };
+        } = {};
+        try {
+          obPayData = JSON.parse(rawText);
+        } catch {
+          console.error(
+            'OBPay non-JSON collect response:',
+            obPayResponse.status,
+            obPayResponse.headers.get('content-type')
+          );
           res.status(502).json({
-            error: obPayData.message || 'OBPay could not initiate the collection request.',
+            error: 'Unexpected response from OBPay collection gateway.',
           });
           return;
         }
 
+        if (!obPayResponse.ok || obPayData.success === false) {
+          res.status(obPayResponse.status >= 400 && obPayResponse.status < 500 ? 400 : 502).json({
+            error:
+              obPayData.error ||
+              obPayData.message ||
+              'OBPay could not initiate the collection request.',
+          });
+          return;
+        }
+
+        const remoteLink = obPayData.data?.checkout_url;
+        const promptSent = Boolean(obPayData.data?.prompt_sent);
         const safeUrl =
           typeof remoteLink === 'string' && remoteLink.startsWith('https://')
             ? remoteLink
@@ -662,6 +734,12 @@ export async function createApiApp() {
           amount,
           provider,
           mode: 'live',
+          promptSent,
+          message:
+            obPayData.data?.message ||
+            (promptSent
+              ? 'A Mobile Money PIN prompt was sent to your phone. Approve it to complete the deposit.'
+              : 'Deposit request initiated.'),
           checkoutUrl: safeUrl,
         });
         return;
@@ -854,31 +932,66 @@ export async function createApiApp() {
 
     const provider = body.provider === 'Airtel Money' ? 'Airtel Money' : 'MTN MoMo';
     const netAmount = Math.floor(amount * (1 - FUNDING_CONSTANTS.withdrawalFeeRate));
-    const apiKey = process.env.OBPAY_API_KEY;
+    const payoutPhone = normalizeUgandaMsisdn(account.phone) ?? account.phone.replace(/\s+/g, '');
+    const apiKey = process.env.OBPAY_API_KEY?.trim();
 
     if (apiKey) {
       try {
-        const payoutRes = await fetch(`${OBPAY_BASE_URL}/v1/payouts`, {
+        const redirectBase = getSafeRedirectBase(req);
+        let registeredName = account.name || 'Crest Investor';
+        try {
+          const verifyNameRes = await fetch(`${OBPAY_BASE_URL}/verify-name`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ phone_number: payoutPhone }),
+          });
+          if (verifyNameRes.ok) {
+            const nameJson = (await verifyNameRes.json()) as {
+              data?: { name_found?: boolean; customer_name?: string };
+            };
+            if (nameJson.data?.name_found && nameJson.data.customer_name) {
+              registeredName = nameJson.data.customer_name;
+            }
+          }
+        } catch {
+          // Fallback to account name if name lookup times out
+        }
+
+        const payoutRes = await fetch(`${OBPAY_BASE_URL}/payouts`, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${apiKey}`,
-            'x-api-key': apiKey,
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({
-            network: provider === 'MTN MoMo' ? 'MTN' : 'AIRTEL',
-            phone: account.phone.replace(/\s+/g, ''),
             amount: netAmount,
             currency: 'UGX',
-            narration: 'Crest Foam Mattress Yield Payout',
-            reference: `OBP-PAYOUT-${Date.now()}`,
+            phone_number: payoutPhone,
+            customer_name: registeredName,
+            reference: `OBP-PAY-${Date.now().toString(36).toUpperCase()}`,
+            callback_url: `${redirectBase}/api/payments/webhook`,
+            description: 'Crest Foam Mattress Yield Payout',
           }),
         });
-        const payoutData = (await payoutRes.json()) as { status?: string; message?: string };
+        const payoutText = await payoutRes.text();
+        let payoutData: { success?: boolean; status?: string; message?: string; error?: string } = {};
+        try {
+          payoutData = JSON.parse(payoutText);
+        } catch {
+          res.status(502).json({ error: 'Unexpected response from OBPay payout gateway.' });
+          return;
+        }
         const okStatus = (payoutData.status || '').toLowerCase();
-        if (!payoutRes.ok || (okStatus && okStatus !== 'success' && okStatus !== 'pending' && okStatus !== 'successful')) {
+        if (
+          !payoutRes.ok ||
+          payoutData.success === false ||
+          (okStatus && okStatus !== 'success' && okStatus !== 'pending' && okStatus !== 'successful')
+        ) {
           res.status(502).json({
-            error: payoutData.message || 'OBPay payout transfer failed.',
+            error: payoutData.error || payoutData.message || 'OBPay payout transfer failed.',
           });
           return;
         }

@@ -23,6 +23,8 @@ export interface GeneratedPaymentLink {
   amount: number;
   provider: PaymentChannel;
   mode: 'live' | 'crest_pay';
+  promptSent?: boolean;
+  message?: string;
   checkoutUrl: string;
 }
 
@@ -118,21 +120,37 @@ export function TransactionModal({
         });
         return;
       }
+      const cleanedPhone = payerPhone.replace(/[\s()-]+/g, '');
+      if (
+        provider !== 'Card / Bank' &&
+        !/^(\+?256|0)?7\d{8}$|^\+?\d{10,13}$/.test(cleanedPhone)
+      ) {
+        setStatus({
+          kind: 'error',
+          text: `Enter a valid ${provider} phone number (e.g., 0772000111 or +256772000111).`,
+        });
+        return;
+      }
+
       setIsSubmitting(true);
-      const res = await onCreatePaymentLink(parsedAmount, provider, payerPhone.trim());
+      const res = await onCreatePaymentLink(parsedAmount, provider, cleanedPhone);
       setIsSubmitting(false);
 
       if (!res.ok || !res.data) {
         setStatus({
           kind: 'error',
-          text: res.error || 'Could not generate OBPay payment link.',
+          text: res.error || 'Could not initiate OBPay deposit.',
         });
         return;
       }
       setPaymentLink(res.data);
       setStatus({
         kind: 'success',
-        text: 'OBPay payment link generated. Pay directly below or share your checkout link.',
+        text:
+          res.data.message ||
+          (res.data.mode === 'live'
+            ? `Deposit request sent to ${cleanedPhone || provider}. Approve the Mobile Money PIN prompt on your phone, then confirm below.`
+            : `Deposit request ready for ${cleanedPhone || provider}. Tap Confirm & Credit below to complete.`),
       });
     } else {
       setIsSubmitting(true);
@@ -312,6 +330,32 @@ export function TransactionModal({
             </div>
           </div>
 
+          {activeMode === 'deposit' && provider !== 'Card / Bank' && (
+            <div>
+              <label
+                htmlFor="deposit-momo-phone"
+                className="block text-xs font-medium text-slate-700"
+              >
+                {provider} Phone Number
+              </label>
+              <div className="relative mt-1.5">
+                <Smartphone
+                  className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                  aria-hidden="true"
+                />
+                <input
+                  id="deposit-momo-phone"
+                  type="tel"
+                  value={payerPhone}
+                  onChange={(e) => setPayerPhone(e.target.value)}
+                  disabled={Boolean(paymentLink)}
+                  placeholder="07XXXXXXXX or +2567XXXXXXXX"
+                  className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-white pr-3.5 pl-10 font-mono text-sm font-semibold text-slate-900 focus:border-sky-600 focus:outline-none disabled:bg-slate-50 disabled:text-slate-500"
+                />
+              </div>
+            </div>
+          )}
+
           {activeMode === 'withdraw' && (
             <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
               <div className="flex items-center justify-between text-slate-600">
@@ -379,9 +423,9 @@ export function TransactionModal({
             >
               {activeMode === 'deposit' && <Link2 className="h-4 w-4" aria-hidden="true" />}
               {isSubmitting
-                ? 'Processing...'
+                ? 'Submitting...'
                 : activeMode === 'deposit'
-                ? `Generate ${provider} Payment Link`
+                ? `Submit ${provider} Deposit`
                 : `Request ${withdrawProvider} Payout`}
             </button>
           )}
@@ -391,7 +435,9 @@ export function TransactionModal({
         {activeMode === 'deposit' && paymentLink && (
           <div className="mt-4 space-y-3.5 rounded-2xl border border-sky-200 bg-sky-50/70 p-4">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-slate-900">Payment Link Ready</span>
+              <span className="font-bold text-slate-900">
+                {paymentLink.promptSent ? 'Mobile Money PIN Prompt Sent' : 'Payment Link Ready'}
+              </span>
               <span className="font-mono font-semibold text-sky-800 tabular-nums">
                 {formatUGX(paymentLink.amount)}
               </span>
@@ -401,35 +447,11 @@ export function TransactionModal({
               <p className="font-semibold text-slate-800">
                 {paymentLink.provider} · Ref: {paymentLink.txRef}
               </p>
+              {paymentLink.provider !== 'Card / Bank' && (
+                <p className="mt-0.5 text-slate-600">Phone: {payerPhone}</p>
+              )}
               <p className="mt-1 truncate text-sky-700">{paymentLink.checkoutUrl}</p>
             </div>
-
-            {paymentLink.mode === 'crest_pay' && (
-              <div>
-                <label
-                  htmlFor="modal-payer-phone"
-                  className="block text-[11px] font-medium text-slate-700"
-                >
-                  {paymentLink.provider === 'Card / Bank'
-                    ? 'Payer Contact / Reference'
-                    : `${paymentLink.provider} Number`}
-                </label>
-                <div className="relative mt-1">
-                  <Smartphone
-                    className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-sky-600"
-                    aria-hidden="true"
-                  />
-                  <input
-                    id="modal-payer-phone"
-                    type="tel"
-                    value={payerPhone}
-                    onChange={(e) => setPayerPhone(e.target.value)}
-                    placeholder="07XXXXXXXX or +2567XXXXXXXX"
-                    className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white pr-3 pl-9 font-mono text-xs text-slate-900 focus:border-sky-600 focus:outline-none"
-                  />
-                </div>
-              </div>
-            )}
 
             {paymentLink.mode === 'live' && (
               <div>
