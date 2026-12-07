@@ -285,10 +285,21 @@ async function verifyObPayTransaction(
   }
 }
 
-async function createApp() {
+interface RawBodyRequest extends Request {
+  rawBody?: string;
+}
+
+export async function createApiApp() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  app.use(
+    express.json({
+      limit: '1mb',
+      verify: (req, _res, buf) => {
+        (req as RawBodyRequest).rawBody = buf.toString('utf8');
+      },
+    })
+  );
 
   // Bootstrap or sign into investor session
   app.post('/api/auth/session', (req: Request, res: Response) => {
@@ -733,18 +744,38 @@ async function createApp() {
 
   // OBPay Server Webhook
   app.post('/api/payments/webhook', async (req: Request, res: Response) => {
-    const webhookSecret = process.env.OBPAY_WEBHOOK_SECRET;
-    const signatureHeader =
-      req.headers['x-obpay-signature'] || req.headers['x-webhook-secret'];
+    const event = (req.body ?? {}) as {
+      event?: string;
+      status?: string;
+      reference?: string;
+      data?: { reference?: string; tx_ref?: string; status?: string };
+    };
 
-    if (!webhookSecret || typeof signatureHeader !== 'string') {
+    // Read-only reachability ping from OBPay dashboard "Test" button (no state mutation)
+    if (event.event === 'test.ping') {
+      res.status(200).json({ received: true, test: true });
+      return;
+    }
+
+    const webhookSecret = process.env.OBPAY_WEBHOOK_SECRET;
+    const rawHeader =
+      req.headers['x-obpay-signature'] ||
+      req.headers['x-webhook-secret'] ||
+      req.headers['x-signature'];
+    const signatureHeader =
+      typeof rawHeader === 'string'
+        ? rawHeader.replace(/^sha256=/i, '').trim()
+        : '';
+
+    if (!webhookSecret || !signatureHeader) {
       res.status(401).json({ error: 'OBPay webhook signature missing or unconfigured.' });
       return;
     }
 
+    const payloadToSign = (req as RawBodyRequest).rawBody ?? JSON.stringify(req.body ?? {});
     const expectedHmac = crypto
       .createHmac('sha256', webhookSecret)
-      .update(JSON.stringify(req.body ?? {}))
+      .update(payloadToSign)
       .digest('hex');
 
     const sigBuf = Buffer.from(signatureHeader, 'utf8');
@@ -760,13 +791,6 @@ async function createApp() {
       res.status(401).json({ error: 'Invalid OBPay webhook signature.' });
       return;
     }
-
-    const event = (req.body ?? {}) as {
-      event?: string;
-      status?: string;
-      reference?: string;
-      data?: { reference?: string; tx_ref?: string; status?: string };
-    };
 
     const txRef =
       (typeof event.data?.reference === 'string' && event.data.reference) ||
@@ -880,6 +904,12 @@ async function createApp() {
     });
   });
 
+  return app;
+}
+
+async function startStandaloneServer() {
+  const app = await createApiApp();
+
   // Dev Vite middleware or Production static build
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
@@ -907,4 +937,7 @@ async function createApp() {
   });
 }
 
-createApp();
+if (process.env.VERCEL !== '1') {
+  startStandaloneServer();
+}
+
