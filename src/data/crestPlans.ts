@@ -33,25 +33,25 @@ export const CORE_FUNDING_RULES: CoreFundingRule[] = [
     id: 'registration-bonus',
     label: 'Welcome Bonus',
     value: '5,000 UGX',
-    detail: 'Credited immediately upon opening your verified Crest Foam investor account.',
+    detail: 'Credited on registration. Cannot generate referral bonuses or buy mattress plans (plans require deposited money).',
   },
   {
     id: 'minimum-deposit',
     label: 'Minimum Deposit',
-    value: '20,000 UGX',
-    detail: 'Entry threshold aligned with VIP 1 Crest Classic Foam production allocation.',
+    value: '10,000 UGX',
+    detail: 'Entry threshold aligned with Starter 10K Crest Foam production allocation.',
   },
   {
     id: 'minimum-withdrawal',
     label: 'Minimum Withdrawal',
     value: '5,000 UGX',
-    detail: 'Available for accounts with at least one purchased VIP plan (9:00 AM – 9:00 PM).',
+    detail: 'Available 24/7 automatically for accounts with an active mattress plan.',
   },
   {
     id: 'withdrawal-window',
     label: 'Withdrawal Hours',
-    value: '9:00 AM – 9:00 PM',
-    detail: 'Mobile money withdrawal requests are processed daily between 9:00 AM and 9:00 PM.',
+    value: '24 Hours · Automatic',
+    detail: 'Automatic Mobile Money payouts processed 24/7 for accounts with an active mattress plan.',
   },
   {
     id: 'withdrawal-fee',
@@ -75,7 +75,7 @@ export const CORE_FUNDING_RULES: CoreFundingRule[] = [
     id: 'commission-system',
     label: 'Referral Commission Tier',
     value: '25-2-1',
-    detail: 'Three-tier distribution rebates: 25% direct partner, 2% second tier, 1% third tier.',
+    detail: 'Three-tier rebates (25% L1, 2% L2, 1% L3) earned only when invitees buy mattress plans using deposited money.',
   },
 ];
 
@@ -84,7 +84,7 @@ export const COMMISSION_LEVELS: CommissionLevel[] = [
     level: 1,
     title: 'Level 1 Direct Partner',
     ratePercent: 25,
-    description: 'Earned instantly when a direct invitee funds a Crest Foam VIP mattress plan.',
+    description: 'Earned when a direct invitee deposits funds and buys a Crest Foam mattress plan.',
   },
   {
     level: 2,
@@ -101,6 +101,19 @@ export const COMMISSION_LEVELS: CommissionLevel[] = [
 ];
 
 export const VIP_PLANS: VipPlan[] = [
+  {
+    id: 'vip-starter-10k',
+    level: 'Starter 10K',
+    tierNumber: 0,
+    mattressLine: 'Crest Foam Bolster & Topper',
+    densitySpec: '20 kg/m³ Entry Comfort Foam',
+    backingModel: 'Retail Cushion & Pillow Batch',
+    category: 'starter',
+    investAmount: 10000,
+    cycleDays: 100,
+    dailyIncome: 2631,
+    totalIncome: 263100,
+  },
   {
     id: 'vip-1',
     level: 'VIP 1',
@@ -152,6 +165,19 @@ export const VIP_PLANS: VipPlan[] = [
     cycleDays: 100,
     dailyIncome: 28571,
     totalIncome: 2857100,
+  },
+  {
+    id: 'vip-4-plus',
+    level: 'VIP 4+',
+    tierNumber: 4,
+    mattressLine: 'Crest Orthopedic 11" Luxe',
+    densitySpec: '36 kg/m³ Dual-Firmness Foam',
+    backingModel: 'King Suite Showroom Stocking',
+    category: 'starter',
+    investAmount: 150000,
+    cycleDays: 100,
+    dailyIncome: 43500,
+    totalIncome: 4350000,
   },
   {
     id: 'vip-5',
@@ -235,20 +261,19 @@ export const VIP_PLANS: VipPlan[] = [
 
 export const FUNDING_CONSTANTS = {
   registrationBonus: 5000,
-  minDeposit: 20000,
+  minDeposit: 10000,
   minWithdrawal: 5000,
   withdrawalFeeRate: 0.16,
   dailyCheckinBonus: 300,
   level1CommissionRate: 0.25,
   level2CommissionRate: 0.02,
   level3CommissionRate: 0.01,
-  withdrawStartHour: 9,
-  withdrawEndHour: 21,
+  withdrawStartHour: 0,
+  withdrawEndHour: 24,
 } as const;
 
-export function isWithinWithdrawalWindow(date = new Date()): boolean {
-  const hour = date.getHours();
-  return hour >= FUNDING_CONSTANTS.withdrawStartHour && hour < FUNDING_CONSTANTS.withdrawEndHour;
+export function isWithinWithdrawalWindow(): boolean {
+  return true;
 }
 
 export function formatUGX(amount: number): string {

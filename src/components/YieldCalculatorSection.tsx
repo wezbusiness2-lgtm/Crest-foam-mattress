@@ -6,6 +6,7 @@ import {
   VipPlan,
   formatUGX,
 } from '../data/crestPlans';
+import { MattressTierIcon, getMattressTheme } from './MattressArtwork';
 
 interface YieldCalculatorSectionProps {
   selectedPlan: VipPlan;
@@ -200,37 +201,48 @@ export function YieldCalculatorSection({
 
             <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-900 p-6 text-white sm:p-8 lg:col-span-6">
               <div>
-                <div className="flex items-center justify-between border-b border-slate-800 pb-4">
-                  <span className="text-sm font-medium text-slate-300">
-                    {selectedPlan.level} Projected Return Summary
-                  </span>
-                  <span className="font-mono text-xs text-sky-400 tabular-nums">
-                    {selectedPlan.cycleDays}-Day Contract
-                  </span>
+                <div className="flex items-center justify-between gap-4 border-b border-slate-800 pb-4">
+                  <div>
+                    <span className="text-sm font-medium text-slate-300">
+                      {selectedPlan.level} Projected Return Summary
+                    </span>
+                    <p className="mt-1 font-mono text-xs text-sky-400 tabular-nums">
+                      {getMattressTheme(selectedPlan.id, selectedPlan.tierNumber).colorName} ·{' '}
+                      {getMattressTheme(selectedPlan.id, selectedPlan.tierNumber).heightLabel} ·{' '}
+                      {selectedPlan.cycleDays}-Day Contract
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-white/95 px-2.5 py-1.5">
+                    <MattressTierIcon
+                      planId={selectedPlan.id}
+                      tierNumber={selectedPlan.tierNumber}
+                      size="md"
+                    />
+                  </div>
                 </div>
 
                 <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2">
                   <div>
-                    <p className="text-xs text-slate-400">Invest Amount</p>
-                    <p className="mt-1 font-mono text-2xl font-bold tracking-tight text-white tabular-nums">
+                    <p className="text-sm font-bold text-slate-300">Invest Amount</p>
+                    <p className="mt-1 font-mono text-2xl font-extrabold tracking-tight text-white tabular-nums sm:text-3xl">
                       {formatUGX(totalInvest)}
                     </p>
                   </div>
                   <div>
-                    <p className="text-xs text-slate-400">Daily Income</p>
-                    <p className="mt-1 font-mono text-2xl font-bold tracking-tight text-sky-400 tabular-nums">
+                    <p className="text-sm font-bold text-slate-300">Daily Income</p>
+                    <p className="mt-1 font-mono text-2xl font-extrabold tracking-tight text-sky-400 tabular-nums sm:text-3xl">
                       {formatUGX(dailyYield)}
                     </p>
                   </div>
                   <div>
-                    <p className="text-xs text-slate-400">Gross 100-Day Income</p>
-                    <p className="mt-1 font-mono text-xl font-semibold text-white tabular-nums">
+                    <p className="text-sm font-bold text-slate-300">Gross 100-Day Income</p>
+                    <p className="mt-1 font-mono text-xl font-extrabold text-white tabular-nums sm:text-2xl">
                       {formatUGX(totalYield)}
                     </p>
                   </div>
                   <div>
-                    <p className="text-xs text-slate-400">Net After 16% Withdrawal Fee</p>
-                    <p className="mt-1 font-mono text-xl font-semibold text-emerald-400 tabular-nums">
+                    <p className="text-sm font-bold text-slate-300">Net After 16% Withdrawal Fee</p>
+                    <p className="mt-1 font-mono text-xl font-extrabold text-emerald-400 tabular-nums sm:text-2xl">
                       {formatUGX(netAfterFee)}
                     </p>
                   </div>

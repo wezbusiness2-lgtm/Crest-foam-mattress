@@ -1,0 +1,806 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  Check,
+  Copy,
+  Gift,
+  Layers,
+  Link2,
+  Lock,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Trash2,
+  Unlock,
+  UserCheck,
+  UserPlus,
+  Users,
+} from 'lucide-react';
+import { VIP_PLANS, formatUGX } from '../data/crestPlans';
+import { ActiveInvestment } from './InvestorAccountModal';
+import { ReferralMember } from './TeamTab';
+
+export interface AdminMetrics {
+  totalMembers: number;
+  totalActiveInvestors: number;
+  totalDeposit: number;
+  totalWithdraw: number;
+  totalReferrals: number;
+  activeReferrals: number;
+}
+
+export interface AdminInvestorRecord {
+  id: string;
+  name: string;
+  phone: string;
+  inviteCode: string;
+  referredByName?: string | null;
+  balance: number;
+  depositBalance?: number;
+  totalInvested: number;
+  totalEarnings: number;
+  totalDeposit: number;
+  totalWithdraw: number;
+  referralEarnings: number;
+  totalReferrals: number;
+  activeReferrals: number;
+  withdrawFrozen: boolean;
+  createdAt: string;
+  activeInvestments: ActiveInvestment[];
+}
+
+export interface InvitedMemberResult {
+  id: string;
+  name: string;
+  phone: string;
+  inviteCode: string;
+}
+
+interface AdminDashboardProps {
+  metrics: AdminMetrics;
+  investors: AdminInvestorRecord[];
+  adminInviteCode: string;
+  adminReferrals: ReferralMember[];
+  adminReferralEarnings: number;
+  loading: boolean;
+  onRefresh: () => Promise<void>;
+  onInviteMember: (payload: {
+    name: string;
+    phone: string;
+    password: string;
+  }) => Promise<{ ok: boolean; invitedMember?: InvitedMemberResult; error?: string }>;
+  onRegenerateInviteCode: () => Promise<void>;
+  onGrantBonus: (investorId: string, amount: number, reason: string) => Promise<void>;
+  onGrantFreePlan: (investorId: string, planId: string) => Promise<void>;
+  onRemovePlan: (investorId: string, investmentId: string) => Promise<void>;
+  onToggleFreeze: (investorId: string, frozen: boolean) => Promise<void>;
+  onDeleteAccount: (investorId: string) => Promise<void>;
+}
+
+type InvestorFilter = 'all' | 'active' | 'frozen';
+
+export function AdminDashboard({
+  metrics,
+  investors,
+  adminInviteCode,
+  adminReferrals,
+  adminReferralEarnings,
+  loading,
+  onRefresh,
+  onInviteMember,
+  onRegenerateInviteCode,
+  onGrantBonus,
+  onGrantFreePlan,
+  onRemovePlan,
+  onToggleFreeze,
+  onDeleteAccount,
+}: AdminDashboardProps) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filter, setFilter] = useState<InvestorFilter>('all');
+  const [bonusAmounts, setBonusAmounts] = useState<Record<string, string>>({});
+  const [bonusReasons, setBonusReasons] = useState<Record<string, string>>({});
+  const [selectedPlanIds, setSelectedPlanIds] = useState<Record<string, string>>({});
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [copiedInvite, setCopiedInvite] = useState(false);
+  const [inviteName, setInviteName] = useState('');
+  const [invitePhone, setInvitePhone] = useState('');
+  const [invitePassword, setInvitePassword] = useState('');
+  const [inviteError, setInviteError] = useState('');
+  const [lastInvitedMember, setLastInvitedMember] = useState<InvitedMemberResult | null>(null);
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const adminInviteUrl = `${origin}/?ref=${encodeURIComponent(adminInviteCode)}`;
+
+  const handleCopyInviteLink = async () => {
+    try {
+      await navigator.clipboard.writeText(adminInviteUrl);
+    } catch {
+      // Fallback visual confirmation if clipboard permissions are restricted
+    }
+    setCopiedInvite(true);
+    window.setTimeout(() => setCopiedInvite(false), 2000);
+  };
+
+  const handleInviteSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setInviteError('');
+    setLastInvitedMember(null);
+
+    const cleanName = inviteName.trim();
+    const cleanedPhone = invitePhone.replace(/\s+/g, '');
+    if (cleanName.length < 2) {
+      setInviteError('Enter the member full name (at least 2 characters).');
+      return;
+    }
+    if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone)) {
+      setInviteError('Enter a valid Ugandan phone number (07XXXXXXXX or +2567XXXXXXXX).');
+      return;
+    }
+    if (invitePassword.trim().length < 4) {
+      setInviteError('Initial password must be at least 4 characters.');
+      return;
+    }
+
+    await runAction('admin-invite-member', async () => {
+      const result = await onInviteMember({
+        name: cleanName,
+        phone: cleanedPhone,
+        password: invitePassword,
+      });
+      if (!result.ok) {
+        setInviteError(result.error || 'Could not invite member.');
+        return;
+      }
+      setInviteName('');
+      setInvitePhone('');
+      setInvitePassword('');
+      if (result.invitedMember) {
+        setLastInvitedMember(result.invitedMember);
+      }
+    });
+  };
+
+  const filteredInvestors = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return investors.filter((inv) => {
+      if (filter === 'active' && inv.activeInvestments.length === 0) return false;
+      if (filter === 'frozen' && !inv.withdrawFrozen) return false;
+      if (!q) return true;
+      return (
+        inv.name.toLowerCase().includes(q) ||
+        inv.phone.toLowerCase().includes(q) ||
+        inv.inviteCode.toLowerCase().includes(q)
+      );
+    });
+  }, [investors, searchQuery, filter]);
+
+  const runAction = async (key: string, fn: () => Promise<void>) => {
+    setBusyKey(key);
+    try {
+      await fn();
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col justify-between gap-4 rounded-3xl border border-sky-100 bg-white p-5 shadow-xs sm:flex-row sm:items-center sm:p-6">
+        <div>
+          <div className="inline-flex items-center gap-1.5 text-xs font-bold tracking-wider text-sky-700 uppercase">
+            <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+            Crest Foam Admin Console
+          </div>
+          <h1 className="mt-1 font-display text-2xl font-bold text-slate-900">
+            Admin Dashboard &amp; Investor Management
+          </h1>
+          <p className="mt-0.5 text-xs text-slate-500">
+            Monitor member registrations, active investments, deposits, withdrawals, referrals, and
+            account controls.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          disabled={loading}
+          onClick={() => void onRefresh()}
+          className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-4 text-xs font-bold text-sky-800 transition-colors hover:bg-sky-100 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+          {loading ? 'Refreshing...' : 'Refresh Data'}
+        </button>
+      </div>
+
+      {/* 4 Headline KPI Cards */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="rounded-2xl border border-sky-100 bg-white p-4 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <span>Total Members Registered</span>
+            <Users className="h-4 w-4 text-sky-600" aria-hidden="true" />
+          </div>
+          <p className="mt-2 font-mono text-2xl font-extrabold text-slate-900 tabular-nums">
+            {metrics.totalMembers.toLocaleString('en-US')}
+          </p>
+          <p className="mt-1 text-[11px] text-slate-500">
+            Total Referrals: <span className="font-mono font-semibold text-slate-700">{metrics.totalReferrals}</span>
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-sky-100 bg-white p-4 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <span>Total Active Investors</span>
+            <UserCheck className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+          </div>
+          <p className="mt-2 font-mono text-2xl font-extrabold text-emerald-700 tabular-nums">
+            {metrics.totalActiveInvestors.toLocaleString('en-US')}
+          </p>
+          <p className="mt-1 text-[11px] text-slate-500">
+            Active Referrals: <span className="font-mono font-semibold text-emerald-700">{metrics.activeReferrals}</span>
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-sky-100 bg-white p-4 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <span>Total Deposit</span>
+            <ArrowDownToLine className="h-4 w-4 text-sky-600" aria-hidden="true" />
+          </div>
+          <p className="mt-2 font-mono text-xl font-extrabold text-slate-900 tabular-nums sm:text-2xl">
+            {formatUGX(metrics.totalDeposit)}
+          </p>
+          <p className="mt-1 text-[11px] text-slate-500">Verified member deposits</p>
+        </div>
+
+        <div className="rounded-2xl border border-sky-100 bg-white p-4 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <span>Total Withdraw</span>
+            <ArrowUpFromLine className="h-4 w-4 text-indigo-600" aria-hidden="true" />
+          </div>
+          <p className="mt-2 font-mono text-xl font-extrabold text-slate-900 tabular-nums sm:text-2xl">
+            {formatUGX(metrics.totalWithdraw)}
+          </p>
+          <p className="mt-1 text-[11px] text-slate-500">Processed member payouts</p>
+        </div>
+      </div>
+
+      {/* Admin Member Invitation & System Referral Link */}
+      <section
+        aria-label="Admin Member Invitation"
+        className="grid grid-cols-1 gap-4 rounded-3xl border border-sky-200 bg-white p-5 shadow-xs lg:grid-cols-12 sm:p-6"
+      >
+        {/* Shareable System Referral Code & Link */}
+        <div className="flex flex-col justify-between rounded-2xl bg-gradient-to-br from-sky-600 via-sky-600 to-sky-800 p-5 text-white lg:col-span-5">
+          <div>
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-sky-100 uppercase">
+              <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+              System-Generated Admin Referral Code
+            </div>
+            <p className="mt-2 font-mono text-2xl font-extrabold tracking-wider tabular-nums">
+              {adminInviteCode}
+            </p>
+            <p className="mt-1.5 truncate rounded-xl bg-white/10 px-3 py-2 font-mono text-[11px] text-sky-100">
+              {adminInviteUrl}
+            </p>
+
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyInviteLink()}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-slate-900/90 px-4 text-xs font-bold text-white transition-colors hover:bg-slate-900 cursor-pointer"
+              >
+                {copiedInvite ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                    Copied Link
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                    Copy Invite Link
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                disabled={busyKey === 'regen-admin-code'}
+                onClick={() =>
+                  void runAction('regen-admin-code', () => onRegenerateInviteCode())
+                }
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-white/20 disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${busyKey === 'regen-admin-code' ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                New System Code
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-4 grid grid-cols-3 gap-2 border-t border-white/15 pt-3.5 text-center">
+            <div className="rounded-xl bg-white/10 p-2">
+              <p className="text-[10px] font-medium text-sky-100">Admin Invited</p>
+              <p className="mt-0.5 font-mono text-sm font-extrabold tabular-nums">
+                {adminReferrals.length}
+              </p>
+            </div>
+            <div className="rounded-xl bg-white/10 p-2">
+              <p className="text-[10px] font-medium text-sky-100">Active</p>
+              <p className="mt-0.5 font-mono text-sm font-extrabold tabular-nums">
+                {adminReferrals.filter((r) => r.isActive || r.commissionEarned > 0).length}
+              </p>
+            </div>
+            <div className="rounded-xl bg-white/10 p-2">
+              <p className="text-[10px] font-medium text-sky-100">Commission</p>
+              <p className="mt-0.5 font-mono text-xs font-extrabold tabular-nums">
+                {formatUGX(adminReferralEarnings)}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Direct Invite & Register New Member Form */}
+        <div className="flex flex-col justify-between lg:col-span-7">
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="inline-flex items-center gap-2 text-base font-bold text-slate-900">
+                <UserPlus className="h-4 w-4 text-sky-600" aria-hidden="true" />
+                Invite &amp; Register New Member
+              </h2>
+              <span className="rounded-md bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-sky-800">
+                System generates member referral code automatically
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              Onboard a new investor directly under Admin ({adminInviteCode}) with a 5,000 UGX
+              welcome bonus, or share the invite link so they can self-register.
+            </p>
+
+            <form onSubmit={handleInviteSubmit} className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <input
+                type="text"
+                value={inviteName}
+                onChange={(e) => setInviteName(e.target.value)}
+                placeholder="Member Full Name"
+                aria-label="Invited member full name"
+                className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:bg-white focus:outline-none"
+              />
+              <input
+                type="tel"
+                value={invitePhone}
+                onChange={(e) => setInvitePhone(e.target.value)}
+                placeholder="07XXXXXXXX"
+                aria-label="Invited member phone number"
+                className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3.5 font-mono text-xs font-medium text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-sky-600 focus:bg-white focus:outline-none"
+              />
+              <input
+                type="password"
+                value={invitePassword}
+                onChange={(e) => setInvitePassword(e.target.value)}
+                placeholder="Initial Password"
+                aria-label="Invited member initial password"
+                className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:bg-white focus:outline-none"
+              />
+              <div className="sm:col-span-3 flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="text-[11px] text-slate-500">
+                  Member can sign in immediately with phone &amp; password.
+                </span>
+                <button
+                  type="submit"
+                  disabled={busyKey === 'admin-invite-member'}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-sky-600 px-5 text-xs font-bold text-white shadow-sm hover:bg-sky-700 disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                >
+                  <UserPlus className="h-4 w-4" aria-hidden="true" />
+                  {busyKey === 'admin-invite-member' ? 'Inviting...' : 'Invite Member'}
+                </button>
+              </div>
+            </form>
+
+            {inviteError && (
+              <p className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-700">
+                {inviteError}
+              </p>
+            )}
+
+            {lastInvitedMember && (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900">
+                <span>
+                  Registered <strong>{lastInvitedMember.name}</strong> ({lastInvitedMember.phone})
+                </span>
+                <span className="font-mono font-bold text-emerald-800">
+                  System Referral Code: {lastInvitedMember.inviteCode}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {adminReferrals.length > 0 && (
+            <div className="mt-4 border-t border-slate-100 pt-3">
+              <p className="text-[11px] font-bold tracking-wider text-slate-500 uppercase">
+                Recent Members Invited by Admin ({adminReferrals.length})
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {adminReferrals.slice(0, 5).map((member) => (
+                  <div
+                    key={member.id}
+                    className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px]"
+                  >
+                    <span className="font-semibold text-slate-800">{member.name}</span>
+                    <span className="text-slate-400">·</span>
+                    <span className="text-slate-600">{member.planLevel}</span>
+                    {member.commissionEarned > 0 && (
+                      <span className="font-mono font-bold text-emerald-700">
+                        +{formatUGX(member.commissionEarned)}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Search & Filter Toolbar */}
+      <div className="flex flex-col justify-between gap-3 rounded-2xl border border-sky-100 bg-white p-4 shadow-xs sm:flex-row sm:items-center">
+        <div className="relative flex-1">
+          <Search
+            className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400"
+            aria-hidden="true"
+          />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search investor by name, phone, or invite code..."
+            aria-label="Search investors"
+            className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 pr-4 pl-10 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:bg-white focus:outline-none"
+          />
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {(
+            [
+              { id: 'all', label: `All (${investors.length})` },
+              {
+                id: 'active',
+                label: `Active (${investors.filter((i) => i.activeInvestments.length > 0).length})`,
+              },
+              {
+                id: 'frozen',
+                label: `Frozen (${investors.filter((i) => i.withdrawFrozen).length})`,
+              },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setFilter(item.id)}
+              className={`min-h-[40px] rounded-xl px-3.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                filter === item.id
+                  ? 'bg-sky-600 text-white'
+                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-sky-50'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Investors Account Management List */}
+      {filteredInvestors.length === 0 ? (
+        <div className="rounded-3xl border border-dashed border-slate-300 bg-white p-8 text-center">
+          <p className="text-sm font-semibold text-slate-700">No matching investor accounts</p>
+          <p className="mt-1 text-xs text-slate-500">
+            Adjust your search query or filter to view registered Crest Foam members.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {filteredInvestors.map((investor) => {
+            const bonusValue = bonusAmounts[investor.id] ?? '5000';
+            const reasonValue = bonusReasons[investor.id] ?? '';
+            const selectedPlanId = selectedPlanIds[investor.id] ?? VIP_PLANS[0].id;
+
+            return (
+              <section
+                key={investor.id}
+                aria-label={`Manage ${investor.name}`}
+                className="rounded-3xl border border-sky-100 bg-white p-5 shadow-xs sm:p-6"
+              >
+                {/* Investor Header & Top Actions */}
+                <div className="flex flex-col justify-between gap-4 border-b border-slate-100 pb-4 lg:flex-row lg:items-center">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <h2 className="text-base font-bold text-slate-900">{investor.name}</h2>
+                      <span
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                          investor.withdrawFrozen
+                            ? 'bg-rose-100 text-rose-800'
+                            : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {investor.withdrawFrozen ? 'Withdraw Frozen' : 'Withdraw Active'}
+                      </span>
+                      {investor.activeInvestments.length > 0 && (
+                        <span className="rounded-md bg-sky-100 px-2 py-0.5 text-[11px] font-bold text-sky-800">
+                          Active Investor
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 font-mono text-xs text-slate-500">
+                      {investor.phone} · Invite: {investor.inviteCode}
+                      {investor.referredByName ? ` · Invited by: ${investor.referredByName}` : ''} · Joined:{' '}
+                      {investor.createdAt}
+                    </p>
+                  </div>
+
+                  {/* Freeze / Delete Account Controls */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busyKey === `freeze-${investor.id}`}
+                      onClick={() =>
+                        void runAction(`freeze-${investor.id}`, () =>
+                          onToggleFreeze(investor.id, !investor.withdrawFrozen)
+                        )
+                      }
+                      className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                        investor.withdrawFrozen
+                          ? 'border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                          : 'border border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                      }`}
+                    >
+                      {investor.withdrawFrozen ? (
+                        <>
+                          <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                          Unfreeze Withdraw
+                        </>
+                      ) : (
+                        <>
+                          <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                          Freeze Withdraw
+                        </>
+                      )}
+                    </button>
+
+                    {confirmDeleteId === investor.id ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={busyKey === `delete-${investor.id}`}
+                          onClick={() =>
+                            void runAction(`delete-${investor.id}`, async () => {
+                              await onDeleteAccount(investor.id);
+                              setConfirmDeleteId(null);
+                            })
+                          }
+                          className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 text-xs font-bold text-white hover:bg-rose-700 cursor-pointer"
+                        >
+                          Confirm Delete
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(investor.id)}
+                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 text-xs font-bold text-rose-700 hover:bg-rose-100 whitespace-nowrap cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        Delete Account
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Investor Metrics Grid */}
+                <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <p className="text-[11px] font-medium text-slate-500">Balance</p>
+                    <p className="mt-1 font-mono text-xs font-bold text-slate-900 tabular-nums">
+                      {formatUGX(investor.balance)}
+                    </p>
+                    <p className="mt-0.5 font-mono text-[10px] text-slate-500 tabular-nums">
+                      Deposit Avail: {formatUGX(investor.depositBalance ?? 0)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <p className="text-[11px] font-medium text-slate-500">Total Deposit</p>
+                    <p className="mt-1 font-mono text-xs font-bold text-sky-800 tabular-nums">
+                      {formatUGX(investor.totalDeposit)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <p className="text-[11px] font-medium text-slate-500">Total Withdraw</p>
+                    <p className="mt-1 font-mono text-xs font-bold text-indigo-800 tabular-nums">
+                      {formatUGX(investor.totalWithdraw)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <p className="text-[11px] font-medium text-slate-500">Total Invested</p>
+                    <p className="mt-1 font-mono text-xs font-bold text-slate-900 tabular-nums">
+                      {formatUGX(investor.totalInvested)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <p className="text-[11px] font-medium text-slate-500">Total Referrals</p>
+                    <p className="mt-1 font-mono text-xs font-bold text-slate-900 tabular-nums">
+                      {investor.totalReferrals}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <p className="text-[11px] font-medium text-slate-500">Active Referrals</p>
+                    <p className="mt-1 font-mono text-xs font-bold text-emerald-700 tabular-nums">
+                      {investor.activeReferrals}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Active Mattress Plans (Matrics) */}
+                <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                      <Layers className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
+                      Active Mattress Plans ({investor.activeInvestments.length})
+                    </p>
+                  </div>
+
+                  {investor.activeInvestments.length === 0 ? (
+                    <p className="mt-2 text-xs text-slate-500">
+                      No active mattress plans on this account.
+                    </p>
+                  ) : (
+                    <div className="mt-2.5 grid grid-cols-1 gap-2 md:grid-cols-2">
+                      {investor.activeInvestments.map((inv) => (
+                        <div
+                          key={inv.id}
+                          className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2.5"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <p className="truncate text-xs font-bold text-slate-900">
+                                {inv.plan.level} · {inv.plan.mattressLine}
+                              </p>
+                              {inv.isFreeGrant && (
+                                <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                                  FREE
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
+                              {formatUGX(inv.plan.investAmount)} · Day {inv.daysCompleted}/
+                              {inv.plan.cycleDays} · {formatUGX(inv.plan.dailyIncome)}/day
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={busyKey === `remove-${investor.id}-${inv.id}`}
+                            onClick={() =>
+                              void runAction(`remove-${investor.id}-${inv.id}`, () =>
+                                onRemovePlan(investor.id, inv.id)
+                              )
+                            }
+                            className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-[11px] font-bold text-rose-700 hover:bg-rose-100 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <Trash2 className="h-3 w-3" aria-hidden="true" />
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Admin Grant Bonus & Free Mattress Controls */}
+                <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-2">
+                  {/* Grant Bonus */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const amt = Math.floor(Number(bonusValue.replace(/[^0-9]/g, '')) || 0);
+                      if (amt < 100) return;
+                      void runAction(`bonus-${investor.id}`, async () => {
+                        await onGrantBonus(investor.id, amt, reasonValue);
+                        setBonusReasons((prev) => ({ ...prev, [investor.id]: '' }));
+                      });
+                    }}
+                    className="flex flex-col gap-2 rounded-2xl border border-sky-100 bg-sky-50/50 p-3.5"
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                      <Gift className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
+                      Grant Bonus (UGX)
+                    </span>
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={bonusValue}
+                        onChange={(e) =>
+                          setBonusAmounts((prev) => ({ ...prev, [investor.id]: e.target.value }))
+                        }
+                        placeholder="Amount UGX"
+                        aria-label={`Bonus amount for ${investor.name}`}
+                        className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-xs font-bold text-slate-900 focus:border-sky-600 focus:outline-none sm:w-32"
+                      />
+                      <input
+                        type="text"
+                        value={reasonValue}
+                        onChange={(e) =>
+                          setBonusReasons((prev) => ({ ...prev, [investor.id]: e.target.value }))
+                        }
+                        placeholder="Note (optional)"
+                        aria-label={`Bonus reason for ${investor.name}`}
+                        className="min-h-[42px] flex-1 rounded-xl border border-slate-300 bg-white px-3 text-xs text-slate-900 focus:border-sky-600 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={busyKey === `bonus-${investor.id}`}
+                        className="min-h-[42px] rounded-xl bg-sky-600 px-3.5 text-xs font-bold text-white hover:bg-sky-700 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Grant Bonus
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Grant Free Mattress Plan */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void runAction(`grant-plan-${investor.id}`, () =>
+                        onGrantFreePlan(investor.id, selectedPlanId)
+                      );
+                    }}
+                    className="flex flex-col gap-2 rounded-2xl border border-emerald-100 bg-emerald-50/50 p-3.5"
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                      <Layers className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                      Grant Free Mattress Plan
+                    </span>
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      <select
+                        value={selectedPlanId}
+                        onChange={(e) =>
+                          setSelectedPlanIds((prev) => ({
+                            ...prev,
+                            [investor.id]: e.target.value,
+                          }))
+                        }
+                        aria-label={`Select free mattress plan for ${investor.name}`}
+                        className="min-h-[42px] flex-1 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-900 focus:border-sky-600 focus:outline-none"
+                      >
+                        {VIP_PLANS.map((plan) => (
+                          <option key={plan.id} value={plan.id}>
+                            {plan.level} · {formatUGX(plan.investAmount)} ({formatUGX(plan.dailyIncome)}/day)
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="submit"
+                        disabled={busyKey === `grant-plan-${investor.id}`}
+                        className="min-h-[42px] rounded-xl bg-emerald-600 px-3.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Grant Free
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,7 +1,11 @@
 import React from 'react';
 import { Printer, ShieldCheck, CheckSquare, BadgeCheck, X } from 'lucide-react';
 import { VIP_PLANS, CORE_FUNDING_RULES, formatNumber } from '../data/crestPlans';
-import { MattressTierIcon } from './MattressArtwork';
+import {
+  MattressTierIcon,
+  getMattressCardClasses,
+  getMattressTheme,
+} from './MattressArtwork';
 
 interface OfficialRateCardModalProps {
   isOpen: boolean;
@@ -25,7 +29,7 @@ export function OfficialRateCardModal({ isOpen, onClose }: OfficialRateCardModal
               Crest Foam Mattress — Official Investment Rate Sheet
             </h2>
             <p className="text-xs text-slate-500">
-              Edited edition for Crest Foam Mattress VIP 1–10 Production Plans
+              Edited edition for Crest Foam Mattress Production Plans (10,000 – 5,000,000 UGX)
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -66,27 +70,27 @@ export function OfficialRateCardModal({ isOpen, onClose }: OfficialRateCardModal
             {/* Left Column: Core Funding Rules */}
             <div className="flex flex-col gap-3 lg:col-span-4">
               <div className="rounded-xl bg-white/95 p-5 shadow-sm">
-                <h4 className="border-b border-slate-200 pb-2 text-center text-lg font-bold text-slate-900">
+                <h4 className="border-b border-slate-200 pb-2 text-center text-xl font-extrabold text-slate-900">
                   Core Funding Rules
                 </h4>
-                <ul className="mt-3 space-y-2.5 text-xs sm:text-sm">
+                <ul className="mt-3 space-y-2.5 text-sm">
                   {CORE_FUNDING_RULES.slice(0, 5).map((rule) => (
                     <li key={rule.id} className="flex items-baseline justify-between gap-2">
-                      <span className="font-medium text-slate-700">{rule.label}</span>
-                      <span className="font-mono font-bold text-sky-700 tabular-nums">
+                      <span className="font-bold text-slate-700">{rule.label}</span>
+                      <span className="font-mono font-extrabold text-sky-700 tabular-nums">
                         {rule.value}
                       </span>
                     </li>
                   ))}
                   <li className="flex items-baseline justify-between gap-2">
-                    <span className="font-medium text-slate-700">Daily Income Time</span>
-                    <span className="font-mono font-bold text-sky-700 tabular-nums">
+                    <span className="font-bold text-slate-700">Daily Income Time</span>
+                    <span className="font-mono font-extrabold text-sky-700 tabular-nums">
                       12:00 AM (Midnight)
                     </span>
                   </li>
                   <li className="flex items-baseline justify-between gap-2">
-                    <span className="font-medium text-slate-700">Withdraw Eligibility</span>
-                    <span className="font-mono font-bold text-sky-700 tabular-nums">
+                    <span className="font-bold text-slate-700">Withdraw Eligibility</span>
+                    <span className="font-mono font-extrabold text-sky-700 tabular-nums">
                       Active VIP Plan Required
                     </span>
                   </li>
@@ -94,16 +98,16 @@ export function OfficialRateCardModal({ isOpen, onClose }: OfficialRateCardModal
               </div>
 
               <div className="rounded-xl bg-white/95 px-5 py-3.5 shadow-sm">
-                <div className="flex items-center justify-between text-sm">
-                  <span className="font-semibold text-slate-800">Daily Check-in Bonus</span>
-                  <span className="font-mono font-bold text-rose-600 tabular-nums">300 UGX</span>
+                <div className="flex items-center justify-between text-base">
+                  <span className="font-extrabold text-slate-800">Daily Check-in Bonus</span>
+                  <span className="font-mono font-extrabold text-rose-600 tabular-nums">300 UGX</span>
                 </div>
               </div>
 
               <div className="rounded-xl bg-white/95 px-5 py-3.5 shadow-sm">
-                <div className="flex items-center justify-between text-sm">
-                  <span className="font-bold text-slate-900">Referral Commission</span>
-                  <span className="font-mono text-base font-extrabold text-slate-900 tabular-nums">
+                <div className="flex items-center justify-between text-base">
+                  <span className="font-extrabold text-slate-900">Referral Commission</span>
+                  <span className="font-mono text-lg font-extrabold text-slate-900 tabular-nums">
                     25-2-1
                   </span>
                 </div>
@@ -118,9 +122,10 @@ export function OfficialRateCardModal({ isOpen, onClose }: OfficialRateCardModal
                   Crest Foam Mattress Product Backing
                 </p>
                 <div className="mt-3 flex items-center justify-between gap-2">
-                  <MattressTierIcon tierNumber={2} />
-                  <MattressTierIcon tierNumber={6} />
-                  <MattressTierIcon tierNumber={10} />
+                  <MattressTierIcon planId="vip-starter-10k" tierNumber={0} size="sm" />
+                  <MattressTierIcon planId="vip-4" tierNumber={4} size="sm" />
+                  <MattressTierIcon planId="vip-7" tierNumber={7} size="sm" />
+                  <MattressTierIcon planId="vip-10" tierNumber={10} size="sm" />
                 </div>
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 text-[11px] font-semibold text-slate-700">
                   <span className="inline-flex items-center gap-1">
@@ -142,40 +147,52 @@ export function OfficialRateCardModal({ isOpen, onClose }: OfficialRateCardModal
             {/* Right Column: Complete VIP 1-10 Table */}
             <div className="overflow-hidden rounded-xl bg-white/95 shadow-sm lg:col-span-8">
               <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-xs sm:text-sm">
+                <table className="w-full border-collapse text-left text-sm sm:text-base">
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-100 text-slate-900">
-                      <th className="px-3.5 py-3 font-bold">VIP Level</th>
-                      <th className="px-3.5 py-3 font-bold">Mattress Line</th>
-                      <th className="px-3.5 py-3 text-right font-bold">Invest Amount</th>
-                      <th className="px-3.5 py-3 text-center font-bold">Cycle</th>
-                      <th className="px-3.5 py-3 text-right font-bold">Daily Income</th>
-                      <th className="px-3.5 py-3 text-right font-bold">Total Income</th>
+                      <th className="px-3.5 py-3 font-extrabold">VIP Level</th>
+                      <th className="px-3.5 py-3 font-extrabold">Mattress Design &amp; Line</th>
+                      <th className="px-3.5 py-3 text-right font-extrabold">Invest Amount</th>
+                      <th className="px-3.5 py-3 text-center font-extrabold">Cycle</th>
+                      <th className="px-3.5 py-3 text-right font-extrabold">Daily Income</th>
+                      <th className="px-3.5 py-3 text-right font-extrabold">Total Income</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {VIP_PLANS.map((plan) => (
-                      <tr key={plan.id} className="hover:bg-sky-50/60">
-                        <td className="px-3.5 py-2.5 font-bold text-slate-900 whitespace-nowrap">
-                          {plan.level}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-slate-600 whitespace-nowrap">
-                          {plan.mattressLine}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap">
-                          {formatNumber(plan.investAmount)}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-center text-slate-700 whitespace-nowrap">
-                          {plan.cycleDays} Days
-                        </td>
-                        <td className="px-3.5 py-2.5 text-right font-mono font-semibold text-sky-700 tabular-nums whitespace-nowrap">
-                          {formatNumber(plan.dailyIncome)}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-right font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
-                          {formatNumber(plan.totalIncome)}
-                        </td>
-                      </tr>
-                    ))}
+                    {VIP_PLANS.map((plan) => {
+                      const theme = getMattressTheme(plan.id, plan.tierNumber);
+                      const classes = getMattressCardClasses(plan.id, plan.tierNumber);
+                      return (
+                        <tr key={plan.id} className="hover:bg-sky-50/60">
+                          <td className={`px-3.5 py-3 font-extrabold whitespace-nowrap ${classes.levelText}`}>
+                            {plan.level}
+                          </td>
+                          <td className="px-3.5 py-3 text-slate-800 whitespace-nowrap">
+                            <div className="flex items-center gap-2.5">
+                              <MattressTierIcon planId={plan.id} tierNumber={plan.tierNumber} size="sm" />
+                              <div>
+                                <p className="font-extrabold text-slate-900">{plan.mattressLine}</p>
+                                <span className={`inline-block rounded px-2 py-0.5 text-xs font-extrabold ${classes.badgeClasses}`}>
+                                  {theme.colorName} · {theme.heightLabel}
+                                </span>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-3.5 py-3 text-right font-mono font-extrabold text-slate-900 tabular-nums whitespace-nowrap">
+                            {formatNumber(plan.investAmount)}
+                          </td>
+                          <td className="px-3.5 py-3 text-center font-bold text-slate-700 whitespace-nowrap">
+                            {plan.cycleDays} Days
+                          </td>
+                          <td className="px-3.5 py-3 text-right font-mono font-extrabold text-sky-700 tabular-nums whitespace-nowrap">
+                            {formatNumber(plan.dailyIncome)}
+                          </td>
+                          <td className="px-3.5 py-3 text-right font-mono font-extrabold text-slate-900 tabular-nums whitespace-nowrap">
+                            {formatNumber(plan.totalIncome)}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

@@ -8,8 +8,10 @@ import {
   FileSpreadsheet,
   Home,
   Layers,
+  Lock,
   Menu,
   Search,
+  ShieldCheck,
   TrendingUp,
   Users,
   Wallet,
@@ -21,7 +23,12 @@ import {
   VipPlan,
   formatUGX,
 } from './data/crestPlans';
-import { CrestFoamCrossSectionVisual } from './components/MattressArtwork';
+import {
+  CrestFoamCrossSectionVisual,
+  MattressTierIcon,
+  getMattressCardClasses,
+  getMattressTheme,
+} from './components/MattressArtwork';
 import { AuthScreen } from './components/AuthScreen';
 import { ProfileDrawer } from './components/ProfileDrawer';
 import {
@@ -35,11 +42,18 @@ import { TeamTab, ReferralMember } from './components/TeamTab';
 import { YieldCalculatorSection } from './components/YieldCalculatorSection';
 import { OfficialRateCardModal } from './components/OfficialRateCardModal';
 import { ActiveInvestment, WalletTransaction } from './components/InvestorAccountModal';
+import {
+  AdminDashboard,
+  AdminInvestorRecord,
+  AdminMetrics,
+  InvitedMemberResult,
+} from './components/AdminDashboard';
 
-type AppTab = 'home' | 'search' | 'team' | 'calculator';
+type AppTab = 'home' | 'search' | 'team' | 'calculator' | 'admin';
 
 interface ServerAccountPayload {
   id: string;
+  role?: 'investor' | 'admin';
   name: string;
   phone: string;
   inviteCode: string;
@@ -48,6 +62,7 @@ interface ServerAccountPayload {
   totalEarnings: number;
   referralEarnings: number;
   checkedInToday: boolean;
+  withdrawFrozen?: boolean;
   activeInvestments: ActiveInvestment[];
   referrals: ReferralMember[];
   transactions: WalletTransaction[];
@@ -59,7 +74,9 @@ export default function App() {
   const [gatewayConfigured, setGatewayConfigured] = useState(false);
   const [activeTab, setActiveTab] = useState<AppTab>('home');
 
-  // Investor Account State (synced with server.ts)
+  // Investor & Admin Account State (synced with server.ts)
+  const [accountRole, setAccountRole] = useState<'investor' | 'admin'>('investor');
+  const [withdrawFrozen, setWithdrawFrozen] = useState<boolean>(false);
   const [investorName, setInvestorName] = useState('Crest Investor');
   const [investorPhone, setInvestorPhone] = useState('+256 772 000 111');
   const [inviteCode, setInviteCode] = useState('CREST8492A');
@@ -79,6 +96,27 @@ export default function App() {
       timestamp: 'Today · Active Account',
     },
   ]);
+
+  // Admin Console State
+  const [adminMetrics, setAdminMetrics] = useState<AdminMetrics>({
+    totalMembers: 0,
+    totalActiveInvestors: 0,
+    totalDeposit: 0,
+    totalWithdraw: 0,
+    totalReferrals: 0,
+    activeReferrals: 0,
+  });
+  const [adminInvestors, setAdminInvestors] = useState<AdminInvestorRecord[]>([]);
+  const [adminInviteSummary, setAdminInviteSummary] = useState<{
+    inviteCode: string;
+    referrals: ReferralMember[];
+    referralEarnings: number;
+  }>({
+    inviteCode: '',
+    referrals: [],
+    referralEarnings: 0,
+  });
+  const [adminLoading, setAdminLoading] = useState(false);
 
   // UI Overlays & Feedback
   const [isProfileOpen, setIsProfileOpen] = useState(false);
@@ -100,6 +138,8 @@ export default function App() {
   };
 
   const applyServerAccount = (account: ServerAccountPayload) => {
+    setAccountRole(account.role === 'admin' ? 'admin' : 'investor');
+    setWithdrawFrozen(Boolean(account.withdrawFrozen));
     setInvestorName(account.name);
     setInvestorPhone(account.phone);
     setInviteCode(account.inviteCode);
@@ -111,6 +151,13 @@ export default function App() {
     setActiveInvestments(account.activeInvestments);
     setReferrals(account.referrals);
     setTransactions(account.transactions);
+    if (account.role === 'admin') {
+      setAdminInviteSummary({
+        inviteCode: account.inviteCode,
+        referrals: account.referrals,
+        referralEarnings: account.referralEarnings,
+      });
+    }
   };
 
   const apiFetch = async <T,>(
@@ -142,18 +189,50 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     async function bootstrapSession() {
-      const res = await apiFetch<{ token: string; account: ServerAccountPayload }>(
-        '/api/auth/session',
-        {
-          method: 'POST',
-          body: JSON.stringify({ mode: 'demo' }),
-        }
-      );
-      if (cancelled || !res.ok || !res.data) return;
+      let token: string | null = null;
+      const savedToken = window.sessionStorage.getItem('crest_session_token');
 
-      const token = res.data.token;
-      setSessionToken(token);
-      applyServerAccount(res.data.account);
+      if (savedToken) {
+        const meRes = await apiFetch<{ account: ServerAccountPayload }>(
+          '/api/account',
+          { method: 'GET' },
+          savedToken
+        );
+        if (!cancelled && meRes.ok && meRes.data) {
+          token = savedToken;
+          setSessionToken(token);
+          applyServerAccount(meRes.data.account);
+          if (meRes.data.account.role === 'admin') {
+            setActiveTab('admin');
+            void fetchAdminOverview(token);
+          }
+        }
+      }
+
+      const params = new URLSearchParams(window.location.search);
+      const refParam = params.get('ref');
+
+      if (!token) {
+        if (refParam && refParam.trim()) {
+          if (!cancelled) {
+            setIsAuthenticated(false);
+          }
+          return;
+        }
+        const res = await apiFetch<{ token: string; account: ServerAccountPayload }>(
+          '/api/auth/session',
+          {
+            method: 'POST',
+            body: JSON.stringify({ mode: 'demo' }),
+          }
+        );
+        if (cancelled || !res.ok || !res.data) return;
+
+        token = res.data.token;
+        window.sessionStorage.setItem('crest_session_token', token);
+        setSessionToken(token);
+        applyServerAccount(res.data.account);
+      }
 
       const statusRes = await apiFetch<{ gatewayConfigured: boolean }>(
         '/api/payments/status',
@@ -165,7 +244,6 @@ export default function App() {
       }
 
       // Handle ?pay=<txRef> hosted payment link OR OBPay redirect callback
-      const params = new URLSearchParams(window.location.search);
       const payRef = params.get('pay');
       const paymentRef = params.get('payment_ref') || params.get('tx_ref');
       const txId = params.get('transaction_id');
@@ -178,6 +256,8 @@ export default function App() {
         );
         if (!cancelled && linkRes.ok && linkRes.data) {
           setHostedPayment(linkRes.data);
+        } else if (!cancelled) {
+          showToast('error', linkRes.error || 'Payment link not found or expired.');
         }
         window.history.replaceState({}, document.title, window.location.pathname);
       } else if (paymentRef) {
@@ -203,6 +283,58 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Refresh investor balance immediately when returning to the app (e.g. after approving MoMo prompt)
+  useEffect(() => {
+    if (!sessionToken) return;
+    const syncAccount = async () => {
+      const res = await apiFetch<{ account: ServerAccountPayload }>('/api/account', {
+        method: 'GET',
+      });
+      if (res.ok && res.data) {
+        applyServerAccount(res.data.account);
+      }
+    };
+    const onFocus = () => {
+      void syncAccount();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionToken]);
+
+  const fetchAdminOverview = async (tokenOverride?: string | null) => {
+    setAdminLoading(true);
+    const res = await apiFetch<{
+      metrics: AdminMetrics;
+      investors: AdminInvestorRecord[];
+      adminInvite?: {
+        inviteCode: string;
+        referrals: ReferralMember[];
+        referralEarnings: number;
+      };
+    }>('/api/admin/overview', { method: 'GET' }, tokenOverride);
+    setAdminLoading(false);
+    if (res.ok && res.data) {
+      setAdminMetrics(res.data.metrics);
+      setAdminInvestors(res.data.investors);
+      if (res.data.adminInvite) {
+        setAdminInviteSummary(res.data.adminInvite);
+        setInviteCode(res.data.adminInvite.inviteCode);
+        setReferrals(res.data.adminInvite.referrals);
+        setReferralEarnings(res.data.adminInvite.referralEarnings);
+      }
+    } else if (res.error) {
+      showToast('error', res.error);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'admin' && accountRole === 'admin' && sessionToken) {
+      void fetchAdminOverview(sessionToken);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, accountRole, sessionToken]);
 
   const handleAuthenticate = async ({
     mode,
@@ -235,16 +367,23 @@ export default function App() {
       return { ok: false, error: res.error || 'Authentication failed.' };
     }
 
+    window.sessionStorage.setItem('crest_session_token', res.data.token);
     setSessionToken(res.data.token);
     applyServerAccount(res.data.account);
     setIsAuthenticated(true);
-    setActiveTab('home');
-    showToast(
-      'success',
-      mode === 'register'
-        ? 'Welcome! 5,000 UGX welcome bonus credited.'
-        : 'Signed in to your Crest Foam account.'
-    );
+    if (res.data.account.role === 'admin') {
+      setActiveTab('admin');
+      void fetchAdminOverview(res.data.token);
+      showToast('success', 'Signed in to Crest Foam Admin Console.');
+    } else {
+      setActiveTab('home');
+      showToast(
+        'success',
+        mode === 'register'
+          ? 'Welcome! 5,000 UGX welcome bonus credited.'
+          : 'Signed in to your Crest Foam account.'
+      );
+    }
     return { ok: true };
   };
 
@@ -371,6 +510,142 @@ export default function App() {
     showToast('success', 'Profile details updated.');
   };
 
+  const applyAdminResponse = (
+    res: {
+      ok: boolean;
+      data?: {
+        metrics: AdminMetrics;
+        investors: AdminInvestorRecord[];
+        adminInvite?: {
+          inviteCode: string;
+          referrals: ReferralMember[];
+          referralEarnings: number;
+        };
+        message?: string;
+      };
+      error?: string;
+    },
+    fallbackError: string
+  ) => {
+    if (!res.ok || !res.data) {
+      showToast('error', res.error || fallbackError);
+      return;
+    }
+    setAdminMetrics(res.data.metrics);
+    setAdminInvestors(res.data.investors);
+    if (res.data.adminInvite) {
+      setAdminInviteSummary(res.data.adminInvite);
+      setInviteCode(res.data.adminInvite.inviteCode);
+      setReferrals(res.data.adminInvite.referrals);
+      setReferralEarnings(res.data.adminInvite.referralEarnings);
+    }
+    if (res.data.message) {
+      showToast('success', res.data.message);
+    }
+  };
+
+  const handleAdminInviteMember = async (payload: {
+    name: string;
+    phone: string;
+    password: string;
+  }): Promise<{ ok: boolean; invitedMember?: InvitedMemberResult; error?: string }> => {
+    const res = await apiFetch<{
+      metrics: AdminMetrics;
+      investors: AdminInvestorRecord[];
+      adminInvite?: {
+        inviteCode: string;
+        referrals: ReferralMember[];
+        referralEarnings: number;
+      };
+      invitedMember?: InvitedMemberResult;
+      message?: string;
+    }>('/api/admin/investors/invite', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+
+    if (!res.ok || !res.data) {
+      return { ok: false, error: res.error || 'Could not invite member.' };
+    }
+    applyAdminResponse(res, 'Could not invite member.');
+    return { ok: true, invitedMember: res.data.invitedMember };
+  };
+
+  const handleAdminRegenerateInviteCode = async () => {
+    const res = await apiFetch<{
+      metrics: AdminMetrics;
+      investors: AdminInvestorRecord[];
+      adminInvite?: {
+        inviteCode: string;
+        referrals: ReferralMember[];
+        referralEarnings: number;
+      };
+      message?: string;
+    }>('/api/admin/invite-code/regenerate', {
+      method: 'POST',
+    });
+    applyAdminResponse(res, 'Could not generate a new Admin referral code.');
+  };
+
+  const handleAdminGrantBonus = async (investorId: string, amount: number, reason: string) => {
+    const res = await apiFetch<{
+      metrics: AdminMetrics;
+      investors: AdminInvestorRecord[];
+      message?: string;
+    }>(`/api/admin/investors/${encodeURIComponent(investorId)}/bonus`, {
+      method: 'POST',
+      body: JSON.stringify({ amount, reason }),
+    });
+    applyAdminResponse(res, 'Could not grant bonus.');
+  };
+
+  const handleAdminGrantFreePlan = async (investorId: string, planId: string) => {
+    const res = await apiFetch<{
+      metrics: AdminMetrics;
+      investors: AdminInvestorRecord[];
+      message?: string;
+    }>(`/api/admin/investors/${encodeURIComponent(investorId)}/grant-plan`, {
+      method: 'POST',
+      body: JSON.stringify({ planId }),
+    });
+    applyAdminResponse(res, 'Could not grant free mattress plan.');
+  };
+
+  const handleAdminRemovePlan = async (investorId: string, investmentId: string) => {
+    const res = await apiFetch<{
+      metrics: AdminMetrics;
+      investors: AdminInvestorRecord[];
+      message?: string;
+    }>(
+      `/api/admin/investors/${encodeURIComponent(investorId)}/plans/${encodeURIComponent(investmentId)}`,
+      { method: 'DELETE' }
+    );
+    applyAdminResponse(res, 'Could not remove mattress plan.');
+  };
+
+  const handleAdminToggleFreeze = async (investorId: string, frozen: boolean) => {
+    const res = await apiFetch<{
+      metrics: AdminMetrics;
+      investors: AdminInvestorRecord[];
+      message?: string;
+    }>(`/api/admin/investors/${encodeURIComponent(investorId)}/withdraw-freeze`, {
+      method: 'PATCH',
+      body: JSON.stringify({ frozen }),
+    });
+    applyAdminResponse(res, 'Could not update withdrawal freeze status.');
+  };
+
+  const handleAdminDeleteAccount = async (investorId: string) => {
+    const res = await apiFetch<{
+      metrics: AdminMetrics;
+      investors: AdminInvestorRecord[];
+      message?: string;
+    }>(`/api/admin/investors/${encodeURIComponent(investorId)}`, {
+      method: 'DELETE',
+    });
+    applyAdminResponse(res, 'Could not delete investor account.');
+  };
+
   if (!isAuthenticated) {
     return <AuthScreen onAuthenticate={handleAuthenticate} />;
   }
@@ -416,19 +691,20 @@ export default function App() {
             {(
               [
                 { id: 'home', label: 'Home' },
-                { id: 'search', label: 'VIP 1–10 Plans' },
+                { id: 'search', label: 'VIP Plans' },
                 { id: 'team', label: 'My Team' },
                 { id: 'calculator', label: 'Yield Calculator' },
-              ] as const
+                ...(accountRole === 'admin' ? [{ id: 'admin' as const, label: 'Admin Panel' }] : []),
+              ] as { id: AppTab; label: string }[]
             ).map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`rounded-xl px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`rounded-xl px-4 py-2 text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   activeTab === item.id
                     ? 'bg-sky-600 text-white'
-                    : 'text-slate-600 hover:bg-sky-50 hover:text-slate-900'
+                    : 'text-slate-700 hover:bg-sky-50 hover:text-slate-900'
                 }`}
               >
                 {item.label}
@@ -486,14 +762,25 @@ export default function App() {
             {/* Left / Mobile Primary Column */}
             <div className="space-y-5 lg:col-span-7">
               <p className="text-center font-display text-sm font-semibold italic text-sky-900 lg:text-left">
-                Crest Foam Individual Investor Account
+                {accountRole === 'admin'
+                  ? 'Crest Foam Administrator Account'
+                  : 'Crest Foam Individual Investor Account'}
               </p>
+
+              {withdrawFrozen && (
+                <div className="flex items-center gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
+                  <Lock className="h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
+                  <span>
+                    Withdrawals are currently frozen on this account. Contact Crest Foam support.
+                  </span>
+                </div>
+              )}
 
               {/* Account Balance Gradient Card */}
               <div className="rounded-3xl bg-gradient-to-br from-sky-500 via-sky-600 to-sky-700 p-6 text-white shadow-lg shadow-sky-900/15">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div>
-                    <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-sky-100 uppercase">
+                    <div className="flex items-center gap-2 text-sm font-extrabold tracking-wider text-sky-100 uppercase">
                       <Wallet className="h-4 w-4" aria-hidden="true" />
                       Account Balance
                     </div>
@@ -506,7 +793,7 @@ export default function App() {
                     type="button"
                     disabled={checkedInToday}
                     onClick={handleDailyCheckIn}
-                    className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl px-4 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
+                    className={`inline-flex min-h-[46px] items-center gap-1.5 rounded-2xl px-4 text-sm font-extrabold transition-colors whitespace-nowrap shrink-0 ${
                       checkedInToday
                         ? 'bg-white/15 text-sky-100 cursor-not-allowed'
                         : 'bg-white text-sky-800 shadow-sm hover:bg-sky-50 cursor-pointer'
@@ -528,8 +815,8 @@ export default function App() {
                   <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-sky-50 text-sky-700">
                     <ArrowDownToLine className="h-5 w-5" aria-hidden="true" />
                   </span>
-                  <span className="mt-2.5 text-sm font-bold text-slate-900">Deposit</span>
-                  <span className="mt-0.5 text-[11px] text-slate-500">OBPay Link</span>
+                  <span className="mt-2.5 text-base font-extrabold text-slate-900">Deposit</span>
+                  <span className="mt-0.5 text-xs font-bold text-slate-600">Mobile Money</span>
                 </button>
 
                 <button
@@ -540,8 +827,8 @@ export default function App() {
                   <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700">
                     <ArrowUpFromLine className="h-5 w-5" aria-hidden="true" />
                   </span>
-                  <span className="mt-2.5 text-sm font-bold text-slate-900">Withdraw</span>
-                  <span className="mt-0.5 text-[11px] text-slate-500">Request payout</span>
+                  <span className="mt-2.5 text-base font-extrabold text-slate-900">Withdraw</span>
+                  <span className="mt-0.5 text-xs font-bold text-slate-600">Request payout</span>
                 </button>
 
                 <button
@@ -552,8 +839,8 @@ export default function App() {
                   <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
                     <TrendingUp className="h-5 w-5" aria-hidden="true" />
                   </span>
-                  <span className="mt-2.5 text-sm font-bold text-slate-900">Invest</span>
-                  <span className="mt-0.5 text-[11px] text-slate-500">Explore VIP plans</span>
+                  <span className="mt-2.5 text-base font-extrabold text-slate-900">Invest</span>
+                  <span className="mt-0.5 text-xs font-bold text-slate-600">Explore VIP plans</span>
                 </button>
               </div>
 
@@ -569,15 +856,15 @@ export default function App() {
                       <Layers className="h-5 w-5" aria-hidden="true" />
                     </span>
                     <div>
-                      <p className="text-[11px] font-bold tracking-wider text-slate-500 uppercase">
+                      <p className="text-xs font-extrabold tracking-wider text-slate-600 uppercase">
                         My Portfolio
                       </p>
-                      <p className="text-sm font-bold text-slate-900">
+                      <p className="text-base font-extrabold text-slate-900">
                         My Active Mattress Plans
                       </p>
-                      <p className="text-xs font-semibold text-sky-700">
+                      <p className="text-sm font-bold text-sky-700">
                         {activeInvestments.length} active
-                        <span className="font-normal text-slate-500">
+                        <span className="font-semibold text-slate-600">
                           {activeInvestments.length === 0
                             ? ' · No active plans yet'
                             : ' · Tap to collect daily yield'}
@@ -599,43 +886,59 @@ export default function App() {
                   <div className="border-t border-slate-100 px-4 py-4 sm:px-5">
                     {activeInvestments.length === 0 ? (
                       <div className="flex flex-col items-center justify-between gap-3 rounded-2xl bg-slate-50 p-4 text-center sm:flex-row sm:text-left">
-                        <p className="text-xs text-slate-600">
-                          Start with VIP 1 (20,000 UGX) to earn 5,263 UGX daily for 100 days.
+                        <p className="text-sm font-bold text-slate-700">
+                          Start with Starter 10K (10,000 UGX) or VIP 1 (20,000 UGX) to earn daily income for 100 days.
                         </p>
                         <button
                           type="button"
                           onClick={() => setActiveTab('search')}
-                          className="min-h-[40px] rounded-xl bg-sky-600 px-4 text-xs font-semibold text-white hover:bg-sky-700 whitespace-nowrap shrink-0 cursor-pointer"
+                          className="min-h-[44px] rounded-xl bg-sky-600 px-4 text-sm font-extrabold text-white hover:bg-sky-700 whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           Browse Plans
                         </button>
                       </div>
                     ) : (
                       <div className="space-y-3">
-                        {activeInvestments.map((inv) => (
-                          <div
-                            key={inv.id}
-                            className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 sm:flex-row sm:items-center"
-                          >
-                            <div>
-                              <p className="text-sm font-bold text-slate-900">
-                                {inv.plan.level} · {inv.plan.mattressLine}
-                              </p>
-                              <p className="mt-0.5 font-mono text-xs text-slate-600 tabular-nums">
-                                Day {inv.daysCompleted}/{inv.plan.cycleDays} · Daily{' '}
-                                {formatUGX(inv.plan.dailyIncome)} (Credits at Midnight)
-                              </p>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleCollectDailyYield(inv.id)}
-                              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-bold text-white hover:bg-emerald-700 whitespace-nowrap shrink-0 cursor-pointer"
+                        {activeInvestments.map((inv) => {
+                          const theme = getMattressTheme(inv.plan.id, inv.plan.tierNumber);
+                          const classes = getMattressCardClasses(inv.plan.id, inv.plan.tierNumber);
+                          return (
+                            <div
+                              key={inv.id}
+                              className={`flex flex-col justify-between gap-3 rounded-2xl border bg-slate-50 p-4 sm:flex-row sm:items-center ${classes.cardBorder}`}
                             >
-                              <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                              Collect Daily Income
-                            </button>
-                          </div>
-                        ))}
+                              <div className="flex items-center gap-3">
+                                <MattressTierIcon
+                                  planId={inv.plan.id}
+                                  tierNumber={inv.plan.tierNumber}
+                                  size="sm"
+                                />
+                                <div>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <p className="text-base font-extrabold text-slate-900">
+                                      {inv.plan.level} · {inv.plan.mattressLine}
+                                    </p>
+                                    <span className={`rounded px-2 py-0.5 text-xs font-extrabold ${classes.badgeClasses}`}>
+                                      {theme.colorName}
+                                    </span>
+                                  </div>
+                                  <p className="mt-1 font-mono text-sm font-bold text-slate-700 tabular-nums">
+                                    Day {inv.daysCompleted}/{inv.plan.cycleDays} · Daily{' '}
+                                    {formatUGX(inv.plan.dailyIncome)} (Credits at Midnight)
+                                  </p>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleCollectDailyYield(inv.id)}
+                                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-sm font-extrabold text-white hover:bg-emerald-700 whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                                Collect Daily Income
+                              </button>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -643,27 +946,27 @@ export default function App() {
               </div>
 
               {/* 3 KPI Summary Cards */}
-              <div className="grid grid-cols-3 gap-3">
-                <div className="rounded-2xl border border-sky-100 bg-white p-3.5 shadow-xs sm:p-4">
-                  <Layers className="h-4 w-4 text-sky-600" aria-hidden="true" />
-                  <p className="mt-2 text-[11px] font-medium text-slate-500">Total Invested</p>
-                  <p className="mt-1 font-mono text-sm font-extrabold text-slate-900 tabular-nums sm:text-base">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="rounded-2xl border border-sky-100 bg-white p-4 shadow-xs">
+                  <Layers className="h-5 w-5 text-sky-600" aria-hidden="true" />
+                  <p className="mt-2 text-xs font-extrabold text-slate-600">Total Invested</p>
+                  <p className="mt-1 font-mono text-lg font-extrabold text-slate-900 tabular-nums">
                     {formatUGX(totalInvested)}
                   </p>
                 </div>
 
-                <div className="rounded-2xl border border-sky-100 bg-white p-3.5 shadow-xs sm:p-4">
-                  <TrendingUp className="h-4 w-4 text-sky-600" aria-hidden="true" />
-                  <p className="mt-2 text-[11px] font-medium text-slate-500">Total Earnings</p>
-                  <p className="mt-1 font-mono text-sm font-extrabold text-slate-900 tabular-nums sm:text-base">
+                <div className="rounded-2xl border border-sky-100 bg-white p-4 shadow-xs">
+                  <TrendingUp className="h-5 w-5 text-sky-600" aria-hidden="true" />
+                  <p className="mt-2 text-xs font-extrabold text-slate-600">Total Earnings</p>
+                  <p className="mt-1 font-mono text-lg font-extrabold text-slate-900 tabular-nums">
                     {formatUGX(totalEarnings)}
                   </p>
                 </div>
 
-                <div className="rounded-2xl border border-sky-100 bg-white p-3.5 shadow-xs sm:p-4">
-                  <Users className="h-4 w-4 text-sky-600" aria-hidden="true" />
-                  <p className="mt-2 text-[11px] font-medium text-slate-500">Referral Earnings</p>
-                  <p className="mt-1 font-mono text-sm font-extrabold text-slate-900 tabular-nums sm:text-base">
+                <div className="rounded-2xl border border-sky-100 bg-white p-4 shadow-xs">
+                  <Users className="h-5 w-5 text-sky-600" aria-hidden="true" />
+                  <p className="mt-2 text-xs font-extrabold text-slate-600">Referral Earnings</p>
+                  <p className="mt-1 font-mono text-lg font-extrabold text-slate-900 tabular-nums">
                     {formatUGX(referralEarnings)}
                   </p>
                 </div>
@@ -678,7 +981,7 @@ export default function App() {
                   Crafted for Deep Sleep & Daily Yield
                 </h2>
                 <p className="mt-2 text-xs leading-relaxed text-slate-300">
-                  VIP 1–10 production tranches from 20,000 UGX · Midnight Daily Income · 9 AM–9 PM
+                  Starter 10K to VIP 10 tranches from 10,000 UGX · Midnight Daily Income · 9 AM–9 PM
                   Withdrawals · 25-2-1 Referrals.
                 </p>
                 <div className="mt-4 flex flex-wrap gap-2.5">
@@ -687,7 +990,7 @@ export default function App() {
                     onClick={() => setActiveTab('search')}
                     className="min-h-[42px] rounded-xl bg-sky-500 px-4 text-xs font-bold text-white hover:bg-sky-400 cursor-pointer"
                   >
-                    Explore VIP 1–10
+                    Explore Mattress Plans
                   </button>
                   <button
                     type="button"
@@ -706,11 +1009,11 @@ export default function App() {
 
               <div className="rounded-3xl border border-sky-100 bg-white p-6 shadow-xs">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                  <h2 className="text-base font-bold text-slate-900">Core Funding Rules</h2>
+                  <h2 className="text-lg font-extrabold text-slate-900">Core Funding Rules</h2>
                   <button
                     type="button"
                     onClick={() => setIsRateCardOpen(true)}
-                    className="text-xs font-semibold text-sky-700 hover:underline cursor-pointer"
+                    className="text-xs font-bold text-sky-700 hover:underline cursor-pointer"
                   >
                     Print Rate Sheet
                   </button>
@@ -719,10 +1022,10 @@ export default function App() {
                   {CORE_FUNDING_RULES.map((rule) => (
                     <div
                       key={rule.id}
-                      className="flex items-center justify-between py-2.5 text-xs"
+                      className="flex items-center justify-between py-2.5 text-sm"
                     >
-                      <span className="font-medium text-slate-600">{rule.label}</span>
-                      <span className="font-mono font-bold text-sky-700 tabular-nums">
+                      <span className="font-bold text-slate-700">{rule.label}</span>
+                      <span className="font-mono font-extrabold text-sky-700 tabular-nums">
                         {rule.value}
                       </span>
                     </div>
@@ -765,52 +1068,90 @@ export default function App() {
             />
           </div>
         )}
+
+        {activeTab === 'admin' && accountRole === 'admin' && (
+          <AdminDashboard
+            metrics={adminMetrics}
+            investors={adminInvestors}
+            adminInviteCode={adminInviteSummary.inviteCode || inviteCode}
+            adminReferrals={adminInviteSummary.referrals}
+            adminReferralEarnings={adminInviteSummary.referralEarnings}
+            loading={adminLoading}
+            onRefresh={() => fetchAdminOverview(sessionToken)}
+            onInviteMember={handleAdminInviteMember}
+            onRegenerateInviteCode={handleAdminRegenerateInviteCode}
+            onGrantBonus={handleAdminGrantBonus}
+            onGrantFreePlan={handleAdminGrantFreePlan}
+            onRemovePlan={handleAdminRemovePlan}
+            onToggleFreeze={handleAdminToggleFreeze}
+            onDeleteAccount={handleAdminDeleteAccount}
+          />
+        )}
       </main>
 
-      {/* Mobile Bottom Thumb Navigation Bar (Home / Search / My Team) */}
+      {/* Mobile Bottom Thumb Navigation Bar */}
       <nav
         aria-label="Mobile bottom navigation"
         className="fixed right-0 bottom-0 left-0 z-40 border-t border-sky-100 bg-white/95 px-4 py-1.5 backdrop-blur-md lg:hidden print:hidden"
       >
-        <div className="mx-auto grid max-w-md grid-cols-3 gap-2.5">
+        <div
+          className={`mx-auto grid max-w-md gap-2 ${
+            accountRole === 'admin' ? 'grid-cols-4' : 'grid-cols-3'
+          }`}
+        >
           <button
             type="button"
             onClick={() => setActiveTab('home')}
-            className={`flex min-h-[48px] flex-col items-center justify-center rounded-2xl transition-colors cursor-pointer ${
+            className={`flex min-h-[50px] flex-col items-center justify-center rounded-2xl transition-colors cursor-pointer ${
               activeTab === 'home'
                 ? 'bg-sky-700 text-white shadow-sm'
-                : 'bg-sky-50 text-sky-800 hover:bg-sky-100'
+                : 'bg-sky-50 text-sky-900 hover:bg-sky-100'
             }`}
           >
             <Home className="h-4 w-4" aria-hidden="true" />
-            <span className="mt-0.5 text-[11px] font-semibold">Home</span>
+            <span className="mt-0.5 text-xs font-bold">Home</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('search')}
-            className={`flex min-h-[48px] flex-col items-center justify-center rounded-2xl transition-colors cursor-pointer ${
+            className={`flex min-h-[50px] flex-col items-center justify-center rounded-2xl transition-colors cursor-pointer ${
               activeTab === 'search' || activeTab === 'calculator'
                 ? 'bg-sky-700 text-white shadow-sm'
-                : 'bg-sky-50 text-sky-800 hover:bg-sky-100'
+                : 'bg-sky-50 text-sky-900 hover:bg-sky-100'
             }`}
           >
             <Search className="h-4 w-4" aria-hidden="true" />
-            <span className="mt-0.5 text-[11px] font-semibold">Search</span>
+            <span className="mt-0.5 text-xs font-bold">Search</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('team')}
-            className={`flex min-h-[48px] flex-col items-center justify-center rounded-2xl transition-colors cursor-pointer ${
+            className={`flex min-h-[50px] flex-col items-center justify-center rounded-2xl transition-colors cursor-pointer ${
               activeTab === 'team'
                 ? 'bg-sky-700 text-white shadow-sm'
-                : 'bg-sky-50 text-sky-800 hover:bg-sky-100'
+                : 'bg-sky-50 text-sky-900 hover:bg-sky-100'
             }`}
           >
             <Users className="h-4 w-4" aria-hidden="true" />
-            <span className="mt-0.5 text-[11px] font-semibold">My Team</span>
+            <span className="mt-0.5 text-xs font-bold">My Team</span>
           </button>
+
+          {accountRole === 'admin' && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('admin')}
+              className={`flex min-h-[50px] flex-col items-center justify-center rounded-2xl transition-colors cursor-pointer ${
+                activeTab === 'admin'
+                  ? 'bg-sky-700 text-white shadow-sm'
+                  : 'bg-sky-50 text-sky-900 hover:bg-sky-100'
+              }`}
+            >
+              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+              <span className="mt-0.5 text-xs font-bold">Admin</span>
+            </button>
+          )}
         </div>
       </nav>
 
@@ -818,6 +1159,7 @@ export default function App() {
       <ProfileDrawer
         isOpen={isProfileOpen}
         onClose={() => setIsProfileOpen(false)}
+        role={accountRole}
         investorName={investorName}
         investorPhone={investorPhone}
         balance={balance}
@@ -825,8 +1167,12 @@ export default function App() {
         onUpdateProfile={handleUpdateProfile}
         onOpenWalletAction={(mode) => setTxModal({ open: true, mode })}
         onOpenRateSheet={() => setIsRateCardOpen(true)}
+        onOpenAdmin={() => setActiveTab('admin')}
         onLogout={() => {
+          window.sessionStorage.removeItem('crest_session_token');
           setSessionToken(null);
+          setAccountRole('investor');
+          setWithdrawFrozen(false);
           setIsAuthenticated(false);
         }}
       />
@@ -837,6 +1183,7 @@ export default function App() {
         balance={balance}
         defaultPhone={investorPhone}
         hasPurchasedPlan={activeInvestments.length > 0}
+        withdrawFrozen={withdrawFrozen}
         gatewayConfigured={gatewayConfigured}
         onExplorePlans={() => {
           setTxModal((prev) => ({ ...prev, open: false }));

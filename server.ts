@@ -8,7 +8,6 @@ import {
   FUNDING_CONSTANTS,
   VIP_PLANS,
   formatUGX,
-  isWithinWithdrawalWindow,
 } from './src/data/crestPlans.ts';
 import type { VipPlan } from './src/data/crestPlans.ts';
 
@@ -17,6 +16,7 @@ interface ServerInvestment {
   plan: VipPlan;
   daysCompleted: number;
   lastCollectedDay: number;
+  isFreeGrant?: boolean;
 }
 
 interface ServerTransaction {
@@ -34,19 +34,26 @@ interface ServerReferral {
   planLevel: string;
   commissionEarned: number;
   date: string;
+  referredAccountId?: string;
+  isActive?: boolean;
 }
 
 interface InvestorAccount {
   id: string;
+  role: 'investor' | 'admin';
   name: string;
   phone: string;
   passwordHash: string;
   inviteCode: string;
   balance: number;
+  depositBalance: number;
   totalInvested: number;
   totalEarnings: number;
   referralEarnings: number;
   checkedInToday: boolean;
+  withdrawFrozen: boolean;
+  referredByAccountId?: string;
+  createdAt: string;
   activeInvestments: ServerInvestment[];
   referrals: ServerReferral[];
   transactions: ServerTransaction[];
@@ -158,41 +165,73 @@ function verifySessionToken(token: string): string | null {
   }
 }
 
+function normalizePhoneKey(raw: string): string {
+  const msisdn = normalizeUgandaMsisdn(raw);
+  return msisdn ?? raw.replace(/[\s()-]+/g, '').replace(/^\+/, '');
+}
+
 function serializeAccount(account: InvestorAccount) {
   return {
     id: account.id,
+    role: account.role,
     name: account.name,
     phone: account.phone,
     inviteCode: account.inviteCode,
     balance: account.balance,
+    depositBalance: account.depositBalance,
     totalInvested: account.totalInvested,
     totalEarnings: account.totalEarnings,
     referralEarnings: account.referralEarnings,
     checkedInToday: account.checkedInToday,
+    withdrawFrozen: account.withdrawFrozen,
     activeInvestments: account.activeInvestments,
     referrals: account.referrals,
     transactions: account.transactions,
   };
 }
 
+function generateSystemInviteCode(): string {
+  const existingCodes = new Set(
+    [...accountsById.values()].map((acct) => acct.inviteCode.toUpperCase())
+  );
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (let attempt = 0; attempt < 25; attempt += 1) {
+    const bytes = crypto.randomBytes(6);
+    let suffix = '';
+    for (let i = 0; i < 6; i += 1) {
+      suffix += alphabet[bytes[i] % alphabet.length];
+    }
+    const candidate = `CREST${suffix}`;
+    if (!existingCodes.has(candidate)) {
+      return candidate;
+    }
+  }
+  return `CREST${Date.now().toString(36).toUpperCase().slice(-6)}`;
+}
+
 function seedDefaultAccount(): InvestorAccount {
   const defaultPhone = '+256772000111';
-  const existingId = accountIdByPhone.get(defaultPhone);
+  const phoneKey = normalizePhoneKey(defaultPhone);
+  const existingId = accountIdByPhone.get(phoneKey);
   if (existingId && accountsById.has(existingId)) {
     return accountsById.get(existingId)!;
   }
   const id = 'acct-crest-demo';
   const account: InvestorAccount = {
     id,
+    role: 'investor',
     name: 'Crest Investor',
     phone: '+256 772 000 111',
     passwordHash: hashPassword('crest-demo'),
-    inviteCode: 'CREST8492A',
+    inviteCode: generateSystemInviteCode(),
     balance: FUNDING_CONSTANTS.registrationBonus,
+    depositBalance: 0,
     totalInvested: 0,
     totalEarnings: 0,
     referralEarnings: 0,
     checkedInToday: false,
+    withdrawFrozen: false,
+    createdAt: 'Today · Seeded',
     activeInvestments: [],
     referrals: [],
     transactions: [
@@ -206,11 +245,45 @@ function seedDefaultAccount(): InvestorAccount {
     ],
   };
   accountsById.set(id, account);
-  accountIdByPhone.set(defaultPhone, id);
+  accountIdByPhone.set(phoneKey, id);
+  return account;
+}
+
+function seedAdminAccount(): InvestorAccount {
+  const adminPhone = process.env.ADMIN_PHONE?.trim() || '+256700000001';
+  const adminPassword = process.env.ADMIN_PASSWORD?.trim() || 'crest-admin-2026';
+  const phoneKey = normalizePhoneKey(adminPhone);
+  const existingId = accountIdByPhone.get(phoneKey);
+  if (existingId && accountsById.has(existingId)) {
+    return accountsById.get(existingId)!;
+  }
+  const id = 'acct-crest-admin';
+  const account: InvestorAccount = {
+    id,
+    role: 'admin',
+    name: 'Crest Foam Admin',
+    phone: adminPhone,
+    passwordHash: hashPassword(adminPassword),
+    inviteCode: generateSystemInviteCode(),
+    balance: 0,
+    depositBalance: 0,
+    totalInvested: 0,
+    totalEarnings: 0,
+    referralEarnings: 0,
+    checkedInToday: false,
+    withdrawFrozen: false,
+    createdAt: 'System Admin',
+    activeInvestments: [],
+    referrals: [],
+    transactions: [],
+  };
+  accountsById.set(id, account);
+  accountIdByPhone.set(phoneKey, id);
   return account;
 }
 
 seedDefaultAccount();
+seedAdminAccount();
 
 function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
   const authHeader = req.headers.authorization;
@@ -225,6 +298,15 @@ function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunctio
     return;
   }
   req.accountId = accountId;
+  next();
+}
+
+function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  const account = req.accountId ? accountsById.get(req.accountId) : undefined;
+  if (!account || account.role !== 'admin') {
+    res.status(403).json({ error: 'Administrator access required.' });
+    return;
+  }
   next();
 }
 
@@ -248,6 +330,7 @@ function settlePendingPayment(pending: PendingPayment, referenceNote: string): I
 
   pending.status = 'settled';
   account.balance += pending.amount;
+  account.depositBalance += pending.amount;
   account.transactions.unshift({
     id: `tx-${Date.now()}`,
     type: 'deposit',
@@ -375,8 +458,10 @@ export async function createApiApp() {
       return;
     }
 
+    const phoneKey = normalizePhoneKey(rawPhone);
+
     if (mode === 'login') {
-      const existingId = accountIdByPhone.get(rawPhone);
+      const existingId = accountIdByPhone.get(phoneKey) ?? accountIdByPhone.get(rawPhone);
       const existing = existingId ? accountsById.get(existingId) : undefined;
       if (!existing || !verifyPassword(password, existing.passwordHash)) {
         res.status(401).json({ error: 'Invalid phone number or password.' });
@@ -387,6 +472,11 @@ export async function createApiApp() {
       return;
     }
 
+    if (accountIdByPhone.has(phoneKey)) {
+      res.status(409).json({ error: 'An account with this phone number already exists.' });
+      return;
+    }
+
     const cleanName = typeof body.name === 'string' ? body.name.trim() : '';
     if (cleanName.length < 2) {
       res.status(400).json({ error: 'Full name is required to register.' });
@@ -394,18 +484,27 @@ export async function createApiApp() {
     }
 
     const id = `acct-${crypto.randomUUID().slice(0, 8)}`;
-    const refCode = typeof body.referralCode === 'string' ? body.referralCode.trim() : '';
+    const refCode = typeof body.referralCode === 'string' ? body.referralCode.trim().toUpperCase() : '';
+    const referrer = refCode
+      ? [...accountsById.values()].find((a) => a.inviteCode.toUpperCase() === refCode)
+      : undefined;
+
     const account: InvestorAccount = {
       id,
+      role: 'investor',
       name: cleanName,
       phone: rawPhone,
       passwordHash: hashPassword(password),
-      inviteCode: `CREST${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+      inviteCode: generateSystemInviteCode(),
       balance: FUNDING_CONSTANTS.registrationBonus,
+      depositBalance: 0,
       totalInvested: 0,
       totalEarnings: 0,
       referralEarnings: 0,
       checkedInToday: false,
+      withdrawFrozen: false,
+      referredByAccountId: referrer?.id,
+      createdAt: `Today · ${nowLabel()}`,
       activeInvestments: [],
       referrals: [],
       transactions: [
@@ -419,7 +518,21 @@ export async function createApiApp() {
       ],
     };
     accountsById.set(id, account);
-    accountIdByPhone.set(rawPhone, id);
+    accountIdByPhone.set(phoneKey, id);
+
+    if (referrer) {
+      referrer.referrals.unshift({
+        id: `ref-${Date.now()}`,
+        name: cleanName,
+        level: 1,
+        planLevel: 'Registered',
+        commissionEarned: 0,
+        date: `Today · ${nowLabel()}`,
+        referredAccountId: id,
+        isActive: false,
+      });
+    }
+
     const token = signSessionToken(account.id);
     res.status(201).json({ token, account: serializeAccount(account) });
   });
@@ -486,12 +599,20 @@ export async function createApiApp() {
       res.status(400).json({ error: 'Invalid VIP mattress plan selected.' });
       return;
     }
+    if (account.depositBalance < plan.investAmount) {
+      const needed = Math.max(0, plan.investAmount - account.depositBalance);
+      res.status(400).json({
+        error: `Mattress plans require deposited money only (welcome bonus cannot be used to buy a mattress). Deposit ${formatUGX(needed)} more to activate ${plan.level}.`,
+      });
+      return;
+    }
     if (account.balance < plan.investAmount) {
       res.status(400).json({
         error: `Need ${formatUGX(plan.investAmount - account.balance)} more to activate ${plan.level}.`,
       });
       return;
     }
+    account.depositBalance -= plan.investAmount;
     account.balance -= plan.investAmount;
     account.totalInvested += plan.investAmount;
     account.activeInvestments.unshift({
@@ -507,6 +628,48 @@ export async function createApiApp() {
       amount: -plan.investAmount,
       timestamp: `Today · ${nowLabel()}`,
     });
+
+    // Credit 25-2-1 referral commission up the sponsor chain and mark active referral
+    const tiers: Array<{ level: 1 | 2 | 3; rate: number }> = [
+      { level: 1, rate: FUNDING_CONSTANTS.level1CommissionRate },
+      { level: 2, rate: FUNDING_CONSTANTS.level2CommissionRate },
+      { level: 3, rate: FUNDING_CONSTANTS.level3CommissionRate },
+    ];
+    let sponsorId = account.referredByAccountId;
+    for (const tier of tiers) {
+      if (!sponsorId) break;
+      const sponsor = accountsById.get(sponsorId);
+      if (!sponsor) break;
+      const comm = Math.round(plan.investAmount * tier.rate);
+      sponsor.balance += comm;
+      sponsor.referralEarnings += comm;
+      sponsor.transactions.unshift({
+        id: `tx-${Date.now()}-${tier.level}`,
+        type: 'bonus',
+        label: `L${tier.level} Referral Commission (${tier.rate * 100}% · ${account.name})`,
+        amount: comm,
+        timestamp: `Today · ${nowLabel()}`,
+      });
+      const refEntry = sponsor.referrals.find((r) => r.referredAccountId === account.id);
+      if (refEntry) {
+        refEntry.isActive = true;
+        refEntry.planLevel = plan.level;
+        refEntry.commissionEarned += comm;
+      } else {
+        sponsor.referrals.unshift({
+          id: `ref-${Date.now()}-${tier.level}`,
+          name: account.name,
+          level: tier.level,
+          planLevel: plan.level,
+          commissionEarned: comm,
+          date: `Today · ${nowLabel()}`,
+          referredAccountId: account.id,
+          isActive: true,
+        });
+      }
+      sponsorId = sponsor.referredByAccountId;
+    }
+
     res.json({ account: serializeAccount(account), plan });
   });
 
@@ -579,12 +742,18 @@ export async function createApiApp() {
   });
 
   // Public non-sensitive checkout summary for hosted ?pay=txRef link
-  app.get('/api/payments/link/:txRef', (req: Request, res: Response) => {
+  app.get('/api/payments/link/:txRef', async (req: Request, res: Response) => {
     const txRef = typeof req.params.txRef === 'string' ? req.params.txRef.trim() : '';
     const pending = pendingPayments.get(txRef);
     if (!pending) {
       res.status(404).json({ error: 'Payment link not found or expired.' });
       return;
+    }
+    if (pending.mode === 'live' && pending.status === 'pending') {
+      const check = await verifyObPayTransaction(pending.txRef, pending.amount);
+      if (check.verified) {
+        settlePendingPayment(pending, `OBPay #${pending.txRef}`);
+      }
     }
     const plan = pending.planId ? VIP_PLANS.find((p) => p.id === pending.planId) : undefined;
     res.json({
@@ -900,16 +1069,16 @@ export async function createApiApp() {
       return;
     }
 
-    if (account.activeInvestments.length === 0) {
+    if (account.withdrawFrozen) {
       res.status(403).json({
-        error: 'Withdrawals are only available for accounts that have purchased a VIP mattress plan.',
+        error: 'Withdrawals are currently frozen on this account. Contact Crest Foam support.',
       });
       return;
     }
 
-    if (!isWithinWithdrawalWindow()) {
+    if (account.activeInvestments.length === 0) {
       res.status(403).json({
-        error: 'Withdrawals are processed daily from 9:00 AM to 9:00 PM only.',
+        error: 'Withdrawals are only available for accounts with an active mattress plan.',
       });
       return;
     }
@@ -917,6 +1086,7 @@ export async function createApiApp() {
     const body = (req.body ?? {}) as {
       amount?: number;
       provider?: string;
+      phone?: string;
     };
     const amount = Math.floor(Number(body.amount) || 0);
     if (!Number.isFinite(amount) || amount < FUNDING_CONSTANTS.minWithdrawal) {
@@ -932,7 +1102,18 @@ export async function createApiApp() {
 
     const provider = body.provider === 'Airtel Money' ? 'Airtel Money' : 'MTN MoMo';
     const netAmount = Math.floor(amount * (1 - FUNDING_CONSTANTS.withdrawalFeeRate));
-    const payoutPhone = normalizeUgandaMsisdn(account.phone) ?? account.phone.replace(/\s+/g, '');
+    const rawPayoutPhone =
+      typeof body.phone === 'string' && body.phone.trim().length > 0
+        ? body.phone.trim()
+        : account.phone;
+    const normalizedPayoutPhone = normalizeUgandaMsisdn(rawPayoutPhone);
+    if (!normalizedPayoutPhone) {
+      res.status(400).json({
+        error: 'Enter a valid Ugandan Mobile Money phone number for automatic payout.',
+      });
+      return;
+    }
+    const payoutPhone = normalizedPayoutPhone;
     const apiKey = process.env.OBPAY_API_KEY?.trim();
 
     if (apiKey) {
@@ -1002,10 +1183,11 @@ export async function createApiApp() {
     }
 
     account.balance -= amount;
+    account.depositBalance = Math.min(account.depositBalance, account.balance);
     account.transactions.unshift({
       id: `tx-${Date.now()}`,
       type: 'withdraw',
-      label: `OBPay Withdraw to ${provider} (Net ${formatUGX(netAmount)})`,
+      label: `Auto Payout to ${provider} (${payoutPhone} · Net ${formatUGX(netAmount)})`,
       amount: -amount,
       timestamp: `Today · ${nowLabel()}`,
     });
@@ -1013,9 +1195,370 @@ export async function createApiApp() {
     res.json({
       account: serializeAccount(account),
       netAmount,
-      message: `OBPay withdrawal submitted. Net payout: ${formatUGX(netAmount)} after 16% fee.`,
+      message: `Automatic ${provider} payout sent to ${payoutPhone}. Net payout: ${formatUGX(netAmount)} after 16% fee.`,
     });
   });
+
+  // =========================================================================
+  // Admin Dashboard & Account Management API (Strictly protected by requireAdmin)
+  // =========================================================================
+
+  function computeAdminSummary() {
+    const investors = [...accountsById.values()].filter((acct) => acct.role !== 'admin');
+    let totalDeposit = 0;
+    let totalWithdraw = 0;
+    let totalActiveInvestors = 0;
+    let totalReferrals = 0;
+    let activeReferrals = 0;
+
+    const mappedInvestors = investors.map((inv) => {
+      const invDeposit = inv.transactions
+        .filter((tx) => tx.type === 'deposit' && tx.amount > 0)
+        .reduce((sum, tx) => sum + tx.amount, 0);
+      const invWithdraw = inv.transactions
+        .filter((tx) => tx.type === 'withdraw')
+        .reduce((sum, tx) => sum + Math.abs(tx.amount), 0);
+
+      if (inv.activeInvestments.length > 0) {
+        totalActiveInvestors += 1;
+      }
+      totalDeposit += invDeposit;
+      totalWithdraw += invWithdraw;
+
+      const invTotalReferrals = inv.referrals.length;
+      const invActiveReferrals = inv.referrals.filter((r) => {
+        if (r.isActive) return true;
+        if (r.referredAccountId) {
+          const refAcct = accountsById.get(r.referredAccountId);
+          return Boolean(refAcct && refAcct.activeInvestments.length > 0);
+        }
+        return r.commissionEarned > 0;
+      }).length;
+
+      totalReferrals += invTotalReferrals;
+      activeReferrals += invActiveReferrals;
+
+      const sponsor = inv.referredByAccountId
+        ? accountsById.get(inv.referredByAccountId)
+        : undefined;
+
+      return {
+        id: inv.id,
+        name: inv.name,
+        phone: inv.phone,
+        inviteCode: inv.inviteCode,
+        referredByName: sponsor ? sponsor.name : null,
+        balance: inv.balance,
+        depositBalance: inv.depositBalance,
+        totalInvested: inv.totalInvested,
+        totalEarnings: inv.totalEarnings,
+        totalDeposit: invDeposit,
+        totalWithdraw: invWithdraw,
+        referralEarnings: inv.referralEarnings,
+        totalReferrals: invTotalReferrals,
+        activeReferrals: invActiveReferrals,
+        withdrawFrozen: inv.withdrawFrozen,
+        createdAt: inv.createdAt,
+        activeInvestments: inv.activeInvestments,
+      };
+    });
+
+    const adminAccount =
+      accountsById.get('acct-crest-admin') ??
+      [...accountsById.values()].find((acct) => acct.role === 'admin');
+
+    return {
+      metrics: {
+        totalMembers: investors.length,
+        totalActiveInvestors,
+        totalDeposit,
+        totalWithdraw,
+        totalReferrals,
+        activeReferrals,
+      },
+      investors: mappedInvestors,
+      adminInvite: {
+        inviteCode: adminAccount?.inviteCode ?? 'CRESTADMIN',
+        referrals: adminAccount?.referrals ?? [],
+        referralEarnings: adminAccount?.referralEarnings ?? 0,
+      },
+    };
+  }
+
+  app.get('/api/admin/overview', requireAuth, requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json(computeAdminSummary());
+  });
+
+  app.post(
+    '/api/admin/investors/invite',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const admin = accountsById.get(req.accountId!);
+      if (!admin || admin.role !== 'admin') {
+        res.status(403).json({ error: 'Administrator access required.' });
+        return;
+      }
+
+      const body = (req.body ?? {}) as {
+        name?: string;
+        phone?: string;
+        password?: string;
+      };
+      const cleanName = typeof body.name === 'string' ? body.name.trim() : '';
+      const rawPhone = typeof body.phone === 'string' ? body.phone.trim() : '';
+      const password = typeof body.password === 'string' ? body.password : '';
+
+      if (cleanName.length < 2 || cleanName.length > 80) {
+        res.status(400).json({ error: 'Enter a valid member full name (2–80 characters).' });
+        return;
+      }
+      const cleanedPhone = rawPhone.replace(/\s+/g, '');
+      if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone)) {
+        res.status(400).json({ error: 'Enter a valid Ugandan phone number (07XXXXXXXX or +2567XXXXXXXX).' });
+        return;
+      }
+      if (password.trim().length < 4 || password.length > 128) {
+        res.status(400).json({ error: 'Initial password must be between 4 and 128 characters.' });
+        return;
+      }
+
+      const phoneKey = normalizePhoneKey(rawPhone);
+      if (accountIdByPhone.has(phoneKey)) {
+        res.status(409).json({ error: 'An account with this phone number already exists.' });
+        return;
+      }
+
+      const id = `acct-${crypto.randomUUID().slice(0, 8)}`;
+      const account: InvestorAccount = {
+        id,
+        role: 'investor',
+        name: cleanName,
+        phone: cleanedPhone,
+        passwordHash: hashPassword(password),
+        inviteCode: generateSystemInviteCode(),
+        balance: FUNDING_CONSTANTS.registrationBonus,
+        depositBalance: 0,
+        totalInvested: 0,
+        totalEarnings: 0,
+        referralEarnings: 0,
+        checkedInToday: false,
+        withdrawFrozen: false,
+        referredByAccountId: admin.id,
+        createdAt: `Today · ${nowLabel()}`,
+        activeInvestments: [],
+        referrals: [],
+        transactions: [
+          {
+            id: `tx-${Date.now()}`,
+            type: 'bonus',
+            label: `Welcome Bonus (Invited by Admin · ${admin.inviteCode})`,
+            amount: FUNDING_CONSTANTS.registrationBonus,
+            timestamp: `Today · ${nowLabel()}`,
+          },
+        ],
+      };
+
+      accountsById.set(id, account);
+      accountIdByPhone.set(phoneKey, id);
+
+      admin.referrals.unshift({
+        id: `ref-${Date.now()}`,
+        name: cleanName,
+        level: 1,
+        planLevel: 'Invited · Registered',
+        commissionEarned: 0,
+        date: `Today · ${nowLabel()}`,
+        referredAccountId: id,
+        isActive: false,
+      });
+
+      res.status(201).json({
+        ...computeAdminSummary(),
+        invitedMember: {
+          id: account.id,
+          name: account.name,
+          phone: account.phone,
+          inviteCode: account.inviteCode,
+        },
+        message: `Invited and registered ${cleanName}. System referral code ${account.inviteCode} assigned.`,
+      });
+    }
+  );
+
+  app.post(
+    '/api/admin/invite-code/regenerate',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const admin = accountsById.get(req.accountId!);
+      if (!admin || admin.role !== 'admin') {
+        res.status(403).json({ error: 'Administrator access required.' });
+        return;
+      }
+      admin.inviteCode = generateSystemInviteCode();
+      res.json({
+        ...computeAdminSummary(),
+        account: serializeAccount(admin),
+        message: `System generated new Admin referral code: ${admin.inviteCode}`,
+      });
+    }
+  );
+
+  app.post(
+    '/api/admin/investors/:id/bonus',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const target = accountsById.get(String(req.params.id));
+      if (!target || target.role === 'admin') {
+        res.status(404).json({ error: 'Investor account not found.' });
+        return;
+      }
+      const body = (req.body ?? {}) as { amount?: number; reason?: string };
+      const amount = Math.floor(Number(body.amount) || 0);
+      if (!Number.isFinite(amount) || amount < 100 || amount > 100_000_000) {
+        res.status(400).json({ error: 'Enter a valid bonus amount between 100 and 100,000,000 UGX.' });
+        return;
+      }
+      const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+      target.balance += amount;
+      target.transactions.unshift({
+        id: `tx-${Date.now()}`,
+        type: 'bonus',
+        label: reason ? `Admin Bonus: ${reason}` : 'Admin Bonus Granted',
+        amount,
+        timestamp: `Today · ${nowLabel()}`,
+      });
+      res.json({ ...computeAdminSummary(), message: `Granted ${formatUGX(amount)} bonus to ${target.name}.` });
+    }
+  );
+
+  app.post(
+    '/api/admin/investors/:id/grant-plan',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const target = accountsById.get(String(req.params.id));
+      if (!target || target.role === 'admin') {
+        res.status(404).json({ error: 'Investor account not found.' });
+        return;
+      }
+      const body = (req.body ?? {}) as { planId?: string };
+      const plan = VIP_PLANS.find((p) => p.id === body.planId);
+      if (!plan) {
+        res.status(400).json({ error: 'Select a valid Crest Foam mattress plan.' });
+        return;
+      }
+      target.activeInvestments.unshift({
+        id: `inv-free-${Date.now()}`,
+        plan,
+        daysCompleted: 0,
+        lastCollectedDay: 0,
+        isFreeGrant: true,
+      });
+      target.transactions.unshift({
+        id: `tx-${Date.now()}`,
+        type: 'bonus',
+        label: `Free Mattress Granted: ${plan.level} · ${plan.mattressLine}`,
+        amount: 0,
+        timestamp: `Today · ${nowLabel()}`,
+      });
+
+      if (target.referredByAccountId) {
+        const sponsor = accountsById.get(target.referredByAccountId);
+        const refEntry = sponsor?.referrals.find((r) => r.referredAccountId === target.id);
+        if (refEntry) {
+          refEntry.isActive = true;
+          refEntry.planLevel = `${plan.level} (Free)`;
+        }
+      }
+
+      res.json({
+        ...computeAdminSummary(),
+        message: `Granted free ${plan.level} (${formatUGX(plan.investAmount)}) to ${target.name}.`,
+      });
+    }
+  );
+
+  app.delete(
+    '/api/admin/investors/:id/plans/:investmentId',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const target = accountsById.get(String(req.params.id));
+      if (!target || target.role === 'admin') {
+        res.status(404).json({ error: 'Investor account not found.' });
+        return;
+      }
+      const invId = String(req.params.investmentId);
+      const removed = target.activeInvestments.find((inv) => inv.id === invId);
+      if (!removed) {
+        res.status(404).json({ error: 'Mattress plan not found on this account.' });
+        return;
+      }
+      target.activeInvestments = target.activeInvestments.filter((inv) => inv.id !== invId);
+      target.transactions.unshift({
+        id: `tx-${Date.now()}`,
+        type: 'bonus',
+        label: `Admin Removed Plan: ${removed.plan.level}`,
+        amount: 0,
+        timestamp: `Today · ${nowLabel()}`,
+      });
+      res.json({
+        ...computeAdminSummary(),
+        message: `Removed ${removed.plan.level} from ${target.name}.`,
+      });
+    }
+  );
+
+  app.patch(
+    '/api/admin/investors/:id/withdraw-freeze',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const target = accountsById.get(String(req.params.id));
+      if (!target || target.role === 'admin') {
+        res.status(404).json({ error: 'Investor account not found.' });
+        return;
+      }
+      const body = (req.body ?? {}) as { frozen?: boolean };
+      target.withdrawFrozen = Boolean(body.frozen);
+      res.json({
+        ...computeAdminSummary(),
+        message: target.withdrawFrozen
+          ? `Withdrawals frozen for ${target.name}.`
+          : `Withdrawals unfrozen for ${target.name}.`,
+      });
+    }
+  );
+
+  app.delete(
+    '/api/admin/investors/:id',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const target = accountsById.get(String(req.params.id));
+      if (!target) {
+        res.status(404).json({ error: 'Investor account not found.' });
+        return;
+      }
+      if (target.role === 'admin') {
+        res.status(400).json({ error: 'Administrator account cannot be deleted.' });
+        return;
+      }
+      accountsById.delete(target.id);
+      for (const [key, acctId] of accountIdByPhone.entries()) {
+        if (acctId === target.id) {
+          accountIdByPhone.delete(key);
+        }
+      }
+      res.json({
+        ...computeAdminSummary(),
+        message: `Deleted investor account ${target.name}.`,
+      });
+    }
+  );
 
   return app;
 }

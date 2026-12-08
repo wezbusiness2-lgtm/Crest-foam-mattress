@@ -12,6 +12,7 @@ export interface ActiveInvestment {
   plan: VipPlan;
   daysCompleted: number;
   lastCollectedDay: number;
+  isFreeGrant?: boolean;
 }
 
 export interface WalletTransaction {
@@ -526,7 +527,7 @@ export function InvestorAccountModal({
                       htmlFor="wallet-withdraw-amount"
                       className="block text-xs font-medium text-slate-700"
                     >
-                      Withdrawal Amount (Minimum 5,000 UGX · 16% Fee · 9 AM–9 PM)
+                      Withdrawal Amount (Minimum 5,000 UGX · 16% Fee · 24hr Automatic)
                     </label>
                     <input
                       id="wallet-withdraw-amount"

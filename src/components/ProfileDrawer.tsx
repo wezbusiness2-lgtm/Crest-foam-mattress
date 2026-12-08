@@ -17,6 +17,7 @@ import { WalletTransaction } from './InvestorAccountModal';
 interface ProfileDrawerProps {
   isOpen: boolean;
   onClose: () => void;
+  role?: 'investor' | 'admin';
   investorName: string;
   investorPhone: string;
   balance: number;
@@ -24,12 +25,14 @@ interface ProfileDrawerProps {
   onUpdateProfile: (name: string, phone: string) => void;
   onOpenWalletAction: (mode: 'deposit' | 'withdraw') => void;
   onOpenRateSheet: () => void;
+  onOpenAdmin?: () => void;
   onLogout: () => void;
 }
 
 export function ProfileDrawer({
   isOpen,
   onClose,
+  role = 'investor',
   investorName,
   investorPhone,
   balance,
@@ -37,6 +40,7 @@ export function ProfileDrawer({
   onUpdateProfile,
   onOpenWalletAction,
   onOpenRateSheet,
+  onOpenAdmin,
   onLogout,
 }: ProfileDrawerProps) {
   const [subView, setSubView] = useState<'menu' | 'personal' | 'history' | 'security'>('menu');
@@ -128,6 +132,27 @@ export function ProfileDrawer({
 
         {subView === 'menu' && (
           <div className="px-4 py-3">
+            {role === 'admin' && onOpenAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  handleClose();
+                  onOpenAdmin();
+                }}
+                className="mb-1 flex min-h-[58px] w-full items-center justify-between gap-3 rounded-2xl border border-sky-200 bg-sky-50/70 px-3 py-2.5 text-left transition-colors hover:bg-sky-100/70 cursor-pointer"
+              >
+                <div className="flex items-center gap-3.5">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-600 text-white">
+                    <ShieldCheck className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <div>
+                    <p className="text-sm font-bold text-slate-900">Admin Dashboard</p>
+                    <p className="text-xs text-sky-700">Members, bonuses &amp; freeze controls</p>
+                  </div>
+                </div>
+                <ChevronRight className="h-4 w-4 text-sky-600" aria-hidden="true" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -215,7 +240,7 @@ export function ProfileDrawer({
                   <FileSpreadsheet className="h-5 w-5" aria-hidden="true" />
                 </span>
                 <span className="text-sm font-semibold text-slate-900">
-                  Official VIP 1–10 Rate Sheet
+                  Official Mattress Rate Sheet
                 </span>
               </div>
               <ChevronRight className="h-4 w-4 text-sky-600" aria-hidden="true" />

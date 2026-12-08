@@ -2,8 +2,8 @@
 
 @theme {
   --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
-  --font-sans: "DM Sans", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --font-sans: "Plus Jakarta Sans", "DM Sans", system-ui, sans-serif;
+  --font-mono: "Plus Jakarta Sans", "DM Sans", system-ui, sans-serif;
   --color-crest-50: #f0f9ff;
   --color-crest-100: #e0f2fe;
   --color-crest-600: #0284c7;
@@ -24,6 +24,9 @@
 
   html {
     font-family: var(--font-sans);
+    font-size: 17.5px;
+    font-weight: 700;
+    font-feature-settings: "zero" 0;
     scroll-behavior: smooth;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -31,8 +34,13 @@
     color: var(--crest-ink);
   }
 
+  body {
+    font-weight: 700;
+  }
+
   h1, h2, h3, h4 {
     font-family: var(--font-display);
+    font-weight: 800;
     letter-spacing: -0.02em;
   }
 
@@ -112,8 +120,10 @@
   }
 }
 
-.tabular-nums {
+.tabular-nums,
+.font-mono {
   font-variant-numeric: tabular-nums;
+  font-feature-settings: "zero" 0;
 }
 
 @media print {

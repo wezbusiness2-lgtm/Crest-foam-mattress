@@ -9,6 +9,7 @@ export interface ReferralMember {
   planLevel: string;
   commissionEarned: number;
   date: string;
+  isActive?: boolean;
 }
 
 interface TeamTabProps {
@@ -29,7 +30,8 @@ export function TeamTab({
   onOpenCalculator,
 }: TeamTabProps) {
   const [copied, setCopied] = useState(false);
-  const inviteUrl = `https://crestfoam.ug/?ref=${inviteCode}`;
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const inviteUrl = `${origin}/?ref=${encodeURIComponent(inviteCode)}`;
 
   const handleCopy = async () => {
     try {
@@ -46,8 +48,8 @@ export function TeamTab({
     <div className="space-y-6">
       {/* Referral Link & Invite Code Gradient Banner */}
       <div className="rounded-3xl bg-gradient-to-br from-sky-600 via-sky-600 to-sky-800 p-5 text-white shadow-lg shadow-sky-900/10 sm:p-6">
-        <p className="truncate font-mono text-xs text-sky-100">{inviteUrl}</p>
-        <p className="mt-1.5 font-mono text-2xl font-extrabold tracking-wider tabular-nums">
+        <p className="truncate font-mono text-sm font-bold text-sky-100">{inviteUrl}</p>
+        <p className="mt-1.5 font-mono text-3xl font-extrabold tracking-wider tabular-nums">
           {inviteCode}
         </p>
 
@@ -55,7 +57,7 @@ export function TeamTab({
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-slate-900/85 px-5 text-xs font-semibold text-white transition-colors hover:bg-slate-900 cursor-pointer"
+            className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl bg-slate-900/85 px-5 text-sm font-extrabold text-white transition-colors hover:bg-slate-900 cursor-pointer"
           >
             {copied ? (
               <>
@@ -73,7 +75,7 @@ export function TeamTab({
           <button
             type="button"
             onClick={onSimulateReferral}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl border border-white/25 bg-white/10 px-4 text-xs font-semibold text-white transition-colors hover:bg-white/20 cursor-pointer"
+            className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-white/25 bg-white/10 px-4 text-sm font-bold text-white transition-colors hover:bg-white/20 cursor-pointer"
           >
             Simulate L1 Partner (+25%)
           </button>
@@ -81,27 +83,27 @@ export function TeamTab({
       </div>
 
       {/* 3 Team KPI Cards */}
-      <div className="grid grid-cols-3 gap-3">
-        <div className="rounded-2xl border border-sky-100 bg-white p-3.5 shadow-xs sm:p-4">
-          <Users className="h-4 w-4 text-amber-600" aria-hidden="true" />
-          <p className="mt-2 text-[11px] font-medium text-slate-500">Total referrals</p>
-          <p className="mt-1 font-mono text-lg font-extrabold text-slate-900 tabular-nums">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="rounded-2xl border border-sky-100 bg-white p-4 shadow-xs">
+          <Users className="h-5 w-5 text-amber-600" aria-hidden="true" />
+          <p className="mt-2 text-xs font-extrabold text-slate-600">Total referrals</p>
+          <p className="mt-1 font-mono text-xl font-extrabold text-slate-900 tabular-nums">
             {referrals.length}
           </p>
         </div>
 
-        <div className="rounded-2xl border border-sky-100 bg-white p-3.5 shadow-xs sm:p-4">
-          <CheckCircle2 className="h-4 w-4 text-sky-600" aria-hidden="true" />
-          <p className="mt-2 text-[11px] font-medium text-slate-500">Qualified</p>
-          <p className="mt-1 font-mono text-lg font-extrabold text-slate-900 tabular-nums">
-            {referrals.length}
+        <div className="rounded-2xl border border-sky-100 bg-white p-4 shadow-xs">
+          <CheckCircle2 className="h-5 w-5 text-sky-600" aria-hidden="true" />
+          <p className="mt-2 text-xs font-extrabold text-slate-600">Qualified</p>
+          <p className="mt-1 font-mono text-xl font-extrabold text-slate-900 tabular-nums">
+            {referrals.filter((r) => r.commissionEarned > 0 || r.isActive).length}
           </p>
         </div>
 
-        <div className="rounded-2xl border border-sky-100 bg-white p-3.5 shadow-xs sm:p-4">
-          <Wallet className="h-4 w-4 text-amber-700" aria-hidden="true" />
-          <p className="mt-2 text-[11px] font-medium text-slate-500">Commissions earned</p>
-          <p className="mt-1 font-mono text-base font-extrabold text-slate-900 tabular-nums sm:text-lg">
+        <div className="rounded-2xl border border-sky-100 bg-white p-4 shadow-xs">
+          <Wallet className="h-5 w-5 text-amber-700" aria-hidden="true" />
+          <p className="mt-2 text-xs font-extrabold text-slate-600">Commissions earned</p>
+          <p className="mt-1 font-mono text-xl font-extrabold text-slate-900 tabular-nums">
             {formatUGX(referralEarnings)}
           </p>
         </div>
@@ -110,8 +112,8 @@ export function TeamTab({
       {/* Commission Structure 25-2-1 */}
       <div>
         <div className="flex items-baseline justify-between">
-          <h2 className="text-lg font-bold text-slate-900">Commission structure</h2>
-          <span className="font-mono text-xs font-semibold text-sky-700 tabular-nums">
+          <h2 className="text-xl font-extrabold text-slate-900">Commission structure</h2>
+          <span className="font-mono text-sm font-extrabold text-sky-700 tabular-nums">
             System: 25-2-1
           </span>
         </div>
@@ -122,13 +124,13 @@ export function TeamTab({
               key={lvl.level}
               className="flex flex-col items-center rounded-2xl border border-sky-100 bg-white px-3 py-5 text-center shadow-xs"
             >
-              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-sky-600 font-mono text-xs font-bold text-white">
+              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-sky-600 font-mono text-sm font-extrabold text-white">
                 L{lvl.level}
               </span>
-              <p className="mt-3 font-mono text-2xl font-extrabold text-slate-900 tabular-nums">
+              <p className="mt-3 font-mono text-3xl font-extrabold text-slate-900 tabular-nums">
                 {lvl.ratePercent}%
               </p>
-              <p className="mt-1 text-[11px] font-medium text-slate-500">
+              <p className="mt-1 text-xs font-bold text-slate-600">
                 {lvl.level === 1
                   ? 'Direct referral'
                   : lvl.level === 2
@@ -142,9 +144,9 @@ export function TeamTab({
 
       {/* Your Referrals */}
       <div>
-        <h2 className="text-lg font-bold text-slate-900">Your referrals</h2>
+        <h2 className="text-xl font-extrabold text-slate-900">Your referrals</h2>
         {referrals.length === 0 ? (
-          <div className="mt-3 rounded-2xl border border-sky-100 bg-white p-5 text-sm text-slate-600 shadow-xs">
+          <div className="mt-3 rounded-2xl border border-sky-100 bg-white p-5 text-base font-bold text-slate-600 shadow-xs">
             No referrals yet. Share your link to invite your first member.
           </div>
         ) : (
@@ -152,17 +154,17 @@ export function TeamTab({
             {referrals.map((ref) => (
               <div
                 key={ref.id}
-                className="flex items-center justify-between px-4 py-3.5 text-xs"
+                className="flex items-center justify-between px-4 py-4 text-sm"
               >
                 <div>
-                  <p className="font-semibold text-slate-900">
+                  <p className="font-extrabold text-slate-900">
                     {ref.name} · L{ref.level}
                   </p>
-                  <p className="mt-0.5 text-slate-500">
+                  <p className="mt-0.5 text-xs font-bold text-slate-600">
                     Activated {ref.planLevel} · {ref.date}
                   </p>
                 </div>
-                <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                <span className="font-mono text-base font-extrabold text-emerald-700 tabular-nums">
                   +{formatUGX(ref.commissionEarned)}
                 </span>
               </div>
@@ -173,16 +175,16 @@ export function TeamTab({
 
       {/* Commission History */}
       <div>
-        <h2 className="text-lg font-bold text-slate-900">Commission history</h2>
-        <div className="mt-3 rounded-2xl border border-sky-100 bg-white p-5 text-sm text-slate-600 shadow-xs">
-          {referrals.length === 0
-            ? 'Commissions are credited after a referred member’s first successful deposit.'
+        <h2 className="text-xl font-extrabold text-slate-900">Commission history</h2>
+        <div className="mt-3 rounded-2xl border border-sky-100 bg-white p-5 text-sm font-bold text-slate-700 shadow-xs">
+          {referrals.filter((r) => r.commissionEarned > 0).length === 0
+            ? 'Commissions are credited only after a referred member deposits money and buys a mattress plan (welcome bonuses do not generate referral commissions).'
             : `Last credited: +${formatUGX(
-                referrals[0].commissionEarned
-              )} (${referrals[0].planLevel} · ${
-              referrals[0].level === 1
+                referrals.find((r) => r.commissionEarned > 0)!.commissionEarned
+              )} (${referrals.find((r) => r.commissionEarned > 0)!.planLevel} · ${
+              referrals.find((r) => r.commissionEarned > 0)!.level === 1
                 ? '25%'
-                : referrals[0].level === 2
+                : referrals.find((r) => r.commissionEarned > 0)!.level === 2
                 ? '2%'
                 : '1%'
               } partner rebate).`}

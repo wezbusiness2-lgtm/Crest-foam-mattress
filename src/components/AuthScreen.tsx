@@ -27,11 +27,15 @@ interface AuthScreenProps {
 }
 
 export function AuthScreen({ onAuthenticate }: AuthScreenProps) {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const initialRef =
+    typeof window !== 'undefined'
+      ? (new URLSearchParams(window.location.search).get('ref') ?? '').trim().toUpperCase()
+      : '';
+  const [mode, setMode] = useState<'login' | 'register'>(initialRef ? 'register' : 'login');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
-  const [referralCode, setReferralCode] = useState('');
+  const [referralCode, setReferralCode] = useState(initialRef);
   const [rememberMe, setRememberMe] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -214,19 +218,24 @@ export function AuthScreen({ onAuthenticate }: AuthScreenProps) {
             </div>
 
             {mode === 'register' && (
-              <div className="relative">
-                <UserPlus
-                  className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
-                  aria-hidden="true"
-                />
-                <input
-                  type="text"
-                  value={referralCode}
-                  onChange={(e) => setReferralCode(e.target.value)}
-                  placeholder="Invitation Code (Optional · 25-2-1)"
-                  aria-label="Invitation code"
-                  className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
-                />
+              <div className="space-y-1.5">
+                <div className="relative">
+                  <UserPlus
+                    className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    value={referralCode}
+                    onChange={(e) => setReferralCode(e.target.value)}
+                    placeholder="Sponsor Referral Code (Optional · From Invite Link)"
+                    aria-label="Sponsor referral code"
+                    className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                  />
+                </div>
+                <p className="px-1 text-[11px] text-slate-500">
+                  Your own personal referral code will be generated automatically by the system.
+                </p>
               </div>
             )}
 
