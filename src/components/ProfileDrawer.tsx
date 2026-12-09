@@ -1,51 +1,74 @@
 import React, { useState } from 'react';
 import {
+  ArrowLeft,
   ChevronRight,
+  ExternalLink,
   FileSpreadsheet,
   History,
+  Link2,
   LogOut,
+  MessageCircle,
   ShieldCheck,
   UserCog,
   UserRound,
   Wallet,
   X,
-  ArrowLeft,
 } from 'lucide-react';
-import { formatUGX } from '../data/crestPlans';
-import { WalletTransaction } from './InvestorAccountModal';
+import {
+  OFFICIAL_WHATSAPP_CHANNEL_URL,
+  OFFICIAL_WHATSAPP_GROUP_URL,
+  formatUGX,
+} from '../data/crestPlans';
+import { BoundWithdrawAccount, WalletTransaction } from './InvestorAccountModal';
+import { TransactionHistoryTable } from './TransactionHistoryTable';
 
 interface ProfileDrawerProps {
   isOpen: boolean;
   onClose: () => void;
-  role?: 'investor' | 'admin';
   investorName: string;
   investorPhone: string;
   balance: number;
+  boundWithdrawAccount: BoundWithdrawAccount | null;
   transactions: WalletTransaction[];
   onUpdateProfile: (name: string, phone: string) => void;
+  onBindWithdrawAccount: (payload: {
+    provider: 'MTN MoMo' | 'Airtel Money';
+    accountName: string;
+    phone: string;
+  }) => Promise<{ ok: boolean; message: string }>;
   onOpenWalletAction: (mode: 'deposit' | 'withdraw') => void;
   onOpenRateSheet: () => void;
-  onOpenAdmin?: () => void;
   onLogout: () => void;
 }
 
 export function ProfileDrawer({
   isOpen,
   onClose,
-  role = 'investor',
   investorName,
   investorPhone,
   balance,
+  boundWithdrawAccount,
   transactions,
   onUpdateProfile,
+  onBindWithdrawAccount,
   onOpenWalletAction,
   onOpenRateSheet,
-  onOpenAdmin,
   onLogout,
 }: ProfileDrawerProps) {
-  const [subView, setSubView] = useState<'menu' | 'personal' | 'history' | 'security'>('menu');
+  const [subView, setSubView] = useState<
+    'menu' | 'personal' | 'withdraw_account' | 'history' | 'security'
+  >('menu');
   const [editName, setEditName] = useState(investorName);
   const [editPhone, setEditPhone] = useState(investorPhone);
+  const [bindProvider, setBindProvider] = useState<'MTN MoMo' | 'Airtel Money'>(
+    boundWithdrawAccount?.provider ?? 'MTN MoMo'
+  );
+  const [bindAccountName, setBindAccountName] = useState(
+    boundWithdrawAccount?.accountName ?? investorName
+  );
+  const [bindPhone, setBindPhone] = useState(boundWithdrawAccount?.phone ?? investorPhone);
+  const [isBinding, setIsBinding] = useState(false);
+  const [bindError, setBindError] = useState('');
   const [currentPass, setCurrentPass] = useState('');
   const [newPass, setNewPass] = useState('');
   const [savedMsg, setSavedMsg] = useState('');
@@ -55,6 +78,7 @@ export function ProfileDrawer({
   const handleClose = () => {
     setSubView('menu');
     setSavedMsg('');
+    setBindError('');
     onClose();
   };
 
@@ -63,6 +87,24 @@ export function ProfileDrawer({
     if (editName.trim().length < 2) return;
     onUpdateProfile(editName.trim(), editPhone.trim());
     setSavedMsg('Personal information updated.');
+  };
+
+  const handleSaveBoundWithdraw = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavedMsg('');
+    setBindError('');
+    setIsBinding(true);
+    const res = await onBindWithdrawAccount({
+      provider: bindProvider,
+      accountName: bindAccountName.trim(),
+      phone: bindPhone.trim(),
+    });
+    setIsBinding(false);
+    if (res.ok) {
+      setSavedMsg(res.message);
+    } else {
+      setBindError(res.message);
+    }
   };
 
   const handleSavePassword = (e: React.FormEvent) => {
@@ -80,7 +122,11 @@ export function ProfileDrawer({
       aria-modal="true"
       aria-label="My Crest Profile"
     >
-      <div className="w-full max-w-md overflow-hidden rounded-3xl border border-sky-100 bg-white shadow-2xl">
+      <div
+        className={`w-full overflow-hidden rounded-3xl border border-sky-100 bg-white shadow-2xl transition-all ${
+          subView === 'history' ? 'max-w-3xl' : 'max-w-md'
+        }`}
+      >
         {/* Header Row */}
         <div className="flex items-start justify-between gap-4 border-b border-slate-100 px-6 py-5">
           <div className="flex items-center gap-3.5">
@@ -110,6 +156,8 @@ export function ProfileDrawer({
                   ? 'My Crest Profile'
                   : subView === 'personal'
                   ? 'Personal Information'
+                  : subView === 'withdraw_account'
+                  ? 'Bound Withdraw Account'
                   : subView === 'history'
                   ? 'Payment History'
                   : 'Security & Password'}
@@ -132,27 +180,6 @@ export function ProfileDrawer({
 
         {subView === 'menu' && (
           <div className="px-4 py-3">
-            {role === 'admin' && onOpenAdmin && (
-              <button
-                type="button"
-                onClick={() => {
-                  handleClose();
-                  onOpenAdmin();
-                }}
-                className="mb-1 flex min-h-[58px] w-full items-center justify-between gap-3 rounded-2xl border border-sky-200 bg-sky-50/70 px-3 py-2.5 text-left transition-colors hover:bg-sky-100/70 cursor-pointer"
-              >
-                <div className="flex items-center gap-3.5">
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-600 text-white">
-                    <ShieldCheck className="h-5 w-5" aria-hidden="true" />
-                  </span>
-                  <div>
-                    <p className="text-sm font-bold text-slate-900">Admin Dashboard</p>
-                    <p className="text-xs text-sky-700">Members, bonuses &amp; freeze controls</p>
-                  </div>
-                </div>
-                <ChevronRight className="h-4 w-4 text-sky-600" aria-hidden="true" />
-              </button>
-            )}
             <button
               type="button"
               onClick={() => {
@@ -189,6 +216,34 @@ export function ProfileDrawer({
                   <p className="text-sm font-semibold text-slate-900">Wallet</p>
                   <p className="font-mono text-xs text-sky-700 tabular-nums">
                     {formatUGX(balance)}
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="h-4 w-4 text-sky-600" aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setBindProvider(boundWithdrawAccount?.provider ?? 'MTN MoMo');
+                setBindAccountName(boundWithdrawAccount?.accountName ?? investorName);
+                setBindPhone(boundWithdrawAccount?.phone ?? investorPhone);
+                setSavedMsg('');
+                setBindError('');
+                setSubView('withdraw_account');
+              }}
+              className="flex min-h-[58px] w-full items-center justify-between gap-3 rounded-2xl px-3 py-2.5 text-left transition-colors hover:bg-sky-50/70 cursor-pointer"
+            >
+              <div className="flex items-center gap-3.5">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+                  <Link2 className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">Bind Withdraw Account</p>
+                  <p className="font-mono text-xs text-slate-600">
+                    {boundWithdrawAccount
+                      ? `${boundWithdrawAccount.provider} · ${boundWithdrawAccount.phone}`
+                      : 'Not bound yet (Required to withdraw)'}
                   </p>
                 </div>
               </div>
@@ -245,6 +300,42 @@ export function ProfileDrawer({
               </div>
               <ChevronRight className="h-4 w-4 text-sky-600" aria-hidden="true" />
             </button>
+
+            <a
+              href={OFFICIAL_WHATSAPP_GROUP_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex min-h-[58px] w-full items-center justify-between gap-3 rounded-2xl px-3 py-2.5 text-left transition-colors hover:bg-emerald-50/70"
+            >
+              <div className="flex items-center gap-3.5">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+                  <MessageCircle className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">Official WhatsApp Group</p>
+                  <p className="text-xs font-semibold text-emerald-700">Join member updates &amp; support</p>
+                </div>
+              </div>
+              <ExternalLink className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+            </a>
+
+            <a
+              href={OFFICIAL_WHATSAPP_CHANNEL_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex min-h-[58px] w-full items-center justify-between gap-3 rounded-2xl px-3 py-2.5 text-left transition-colors hover:bg-emerald-50/70"
+            >
+              <div className="flex items-center gap-3.5">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+                  <MessageCircle className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">Official WhatsApp Channel</p>
+                  <p className="text-xs font-semibold text-emerald-700">Follow official announcements</p>
+                </div>
+              </div>
+              <ExternalLink className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+            </a>
 
             <div className="my-2 border-t border-slate-100" />
 
@@ -307,32 +398,88 @@ export function ProfileDrawer({
           </form>
         )}
 
-        {subView === 'history' && (
-          <div className="max-h-[380px] overflow-y-auto p-5">
-            {transactions.length === 0 ? (
-              <p className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
-                No payment history yet.
-              </p>
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {transactions.map((tx) => (
-                  <div key={tx.id} className="flex items-center justify-between py-3 text-xs">
-                    <div>
-                      <p className="font-semibold text-slate-900">{tx.label}</p>
-                      <p className="mt-0.5 text-slate-500">{tx.timestamp}</p>
-                    </div>
-                    <span
-                      className={`font-mono font-bold tabular-nums ${
-                        tx.amount >= 0 ? 'text-emerald-700' : 'text-slate-900'
-                      }`}
-                    >
-                      {tx.amount >= 0 ? '+' : ''}
-                      {formatUGX(tx.amount)}
-                    </span>
-                  </div>
-                ))}
+        {subView === 'withdraw_account' && (
+          <form onSubmit={handleSaveBoundWithdraw} className="space-y-4 p-6">
+            {boundWithdrawAccount && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs">
+                <p className="font-extrabold text-emerald-950">
+                  Currently Bound: {boundWithdrawAccount.provider}
+                </p>
+                <p className="mt-0.5 font-mono font-bold text-emerald-800">
+                  {boundWithdrawAccount.accountName} · {boundWithdrawAccount.phone}
+                </p>
               </div>
             )}
+            <div className="grid grid-cols-2 gap-2.5">
+              {(['MTN MoMo', 'Airtel Money'] as const).map((net) => (
+                <button
+                  key={net}
+                  type="button"
+                  onClick={() => setBindProvider(net)}
+                  className={`min-h-[44px] rounded-xl border text-xs font-extrabold transition-colors cursor-pointer ${
+                    bindProvider === net
+                      ? 'border-sky-600 bg-sky-50 text-sky-900'
+                      : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                  }`}
+                >
+                  {net}
+                </button>
+              ))}
+            </div>
+            <div>
+              <label htmlFor="drawer-bind-name" className="block text-xs font-bold text-slate-700">
+                Registered MoMo Account Name
+              </label>
+              <input
+                id="drawer-bind-name"
+                type="text"
+                value={bindAccountName}
+                onChange={(e) => setBindAccountName(e.target.value)}
+                required
+                className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 text-sm font-bold text-slate-900 focus:border-sky-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label htmlFor="drawer-bind-phone" className="block text-xs font-bold text-slate-700">
+                {bindProvider} Payout Phone Number
+              </label>
+              <input
+                id="drawer-bind-phone"
+                type="tel"
+                value={bindPhone}
+                onChange={(e) => setBindPhone(e.target.value)}
+                required
+                placeholder="07XXXXXXXX or +2567XXXXXXXX"
+                className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 font-mono text-sm font-bold text-slate-900 focus:border-sky-600 focus:outline-none"
+              />
+            </div>
+            {bindError && (
+              <p className="rounded-xl bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700">
+                {bindError}
+              </p>
+            )}
+            {savedMsg && (
+              <p className="rounded-xl bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-700">
+                {savedMsg}
+              </p>
+            )}
+            <button
+              type="submit"
+              disabled={isBinding}
+              className="min-h-[44px] w-full rounded-xl bg-sky-600 text-sm font-extrabold text-white hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
+            >
+              {isBinding
+                ? 'Binding Account...'
+                : boundWithdrawAccount
+                ? 'Update Bound Withdraw Account'
+                : 'Bind Withdraw Account'}
+            </button>
+          </form>
+        )}
+
+        {subView === 'history' && (
+          <div className="max-h-[70vh] overflow-y-auto p-5">
+            <TransactionHistoryTable transactions={transactions} compact />
           </div>
         )}
 

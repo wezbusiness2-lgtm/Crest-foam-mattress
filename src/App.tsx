@@ -5,11 +5,13 @@ import {
   CalendarCheck,
   CheckCircle2,
   ChevronRight,
+  ExternalLink,
   FileSpreadsheet,
   Home,
   Layers,
   Lock,
   Menu,
+  MessageCircle,
   Search,
   ShieldCheck,
   TrendingUp,
@@ -19,6 +21,8 @@ import {
 import {
   CORE_FUNDING_RULES,
   FUNDING_CONSTANTS,
+  OFFICIAL_WHATSAPP_CHANNEL_URL,
+  OFFICIAL_WHATSAPP_GROUP_URL,
   VIP_PLANS,
   VipPlan,
   formatUGX,
@@ -41,15 +45,21 @@ import { ExplorePlansTab } from './components/ExplorePlansTab';
 import { TeamTab, ReferralMember } from './components/TeamTab';
 import { YieldCalculatorSection } from './components/YieldCalculatorSection';
 import { OfficialRateCardModal } from './components/OfficialRateCardModal';
-import { ActiveInvestment, WalletTransaction } from './components/InvestorAccountModal';
+import { TransactionHistoryTable } from './components/TransactionHistoryTable';
+import {
+  ActiveInvestment,
+  BoundWithdrawAccount,
+  WalletTransaction,
+} from './components/InvestorAccountModal';
 import {
   AdminDashboard,
   AdminInvestorRecord,
   AdminMetrics,
+  AdminTransactionRecord,
   InvitedMemberResult,
 } from './components/AdminDashboard';
 
-type AppTab = 'home' | 'search' | 'team' | 'calculator' | 'admin';
+type AppTab = 'home' | 'search' | 'team' | 'calculator';
 
 interface ServerAccountPayload {
   id: string;
@@ -63,6 +73,7 @@ interface ServerAccountPayload {
   referralEarnings: number;
   checkedInToday: boolean;
   withdrawFrozen?: boolean;
+  boundWithdrawAccount?: BoundWithdrawAccount | null;
   activeInvestments: ActiveInvestment[];
   referrals: ReferralMember[];
   transactions: WalletTransaction[];
@@ -77,6 +88,7 @@ export default function App() {
   // Investor & Admin Account State (synced with server.ts)
   const [accountRole, setAccountRole] = useState<'investor' | 'admin'>('investor');
   const [withdrawFrozen, setWithdrawFrozen] = useState<boolean>(false);
+  const [boundWithdrawAccount, setBoundWithdrawAccount] = useState<BoundWithdrawAccount | null>(null);
   const [investorName, setInvestorName] = useState('Crest Investor');
   const [investorPhone, setInvestorPhone] = useState('+256 772 000 111');
   const [inviteCode, setInviteCode] = useState('CREST8492A');
@@ -105,8 +117,10 @@ export default function App() {
     totalWithdraw: 0,
     totalReferrals: 0,
     activeReferrals: 0,
+    pendingVerificationsCount: 0,
   });
   const [adminInvestors, setAdminInvestors] = useState<AdminInvestorRecord[]>([]);
+  const [adminTransactions, setAdminTransactions] = useState<AdminTransactionRecord[]>([]);
   const [adminInviteSummary, setAdminInviteSummary] = useState<{
     inviteCode: string;
     referrals: ReferralMember[];
@@ -140,6 +154,7 @@ export default function App() {
   const applyServerAccount = (account: ServerAccountPayload) => {
     setAccountRole(account.role === 'admin' ? 'admin' : 'investor');
     setWithdrawFrozen(Boolean(account.withdrawFrozen));
+    setBoundWithdrawAccount(account.boundWithdrawAccount ?? null);
     setInvestorName(account.name);
     setInvestorPhone(account.phone);
     setInviteCode(account.inviteCode);
@@ -203,7 +218,6 @@ export default function App() {
           setSessionToken(token);
           applyServerAccount(meRes.data.account);
           if (meRes.data.account.role === 'admin') {
-            setActiveTab('admin');
             void fetchAdminOverview(token);
           }
         }
@@ -261,7 +275,10 @@ export default function App() {
         }
         window.history.replaceState({}, document.title, window.location.pathname);
       } else if (paymentRef) {
-        const verifyRes = await apiFetch<{ account: ServerAccountPayload }>(
+        const verifyRes = await apiFetch<{
+          account: ServerAccountPayload;
+          message?: string;
+        }>(
           '/api/payments/verify',
           {
             method: 'POST',
@@ -271,7 +288,13 @@ export default function App() {
         );
         if (!cancelled && verifyRes.ok && verifyRes.data) {
           applyServerAccount(verifyRes.data.account);
-          showToast('success', 'Payment verified and credited to your Crest Foam wallet.');
+          showToast(
+            'success',
+            verifyRes.data.message ||
+              'Deposit confirmed with OBPay and queued for Admin approval.'
+          );
+        } else if (!cancelled && verifyRes.error) {
+          showToast('error', verifyRes.error);
         }
         window.history.replaceState({}, document.title, window.location.pathname);
       }
@@ -284,7 +307,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Refresh investor balance immediately when returning to the app (e.g. after approving MoMo prompt)
+  // Refresh active session (and Admin console member/transaction data) automatically
   useEffect(() => {
     if (!sessionToken) return;
     const syncAccount = async () => {
@@ -293,48 +316,68 @@ export default function App() {
       });
       if (res.ok && res.data) {
         applyServerAccount(res.data.account);
+        if (res.data.account.role === 'admin') {
+          void fetchAdminOverview(sessionToken, true);
+        }
       }
     };
     const onFocus = () => {
       void syncAccount();
     };
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+    const intervalId = window.setInterval(
+      () => {
+        void syncAccount();
+      },
+      accountRole === 'admin' ? 5000 : 10000
+    );
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.clearInterval(intervalId);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionToken]);
+  }, [sessionToken, accountRole]);
 
-  const fetchAdminOverview = async (tokenOverride?: string | null) => {
-    setAdminLoading(true);
+  const fetchAdminOverview = async (tokenOverride?: string | null, silent = false) => {
+    if (!silent) {
+      setAdminLoading(true);
+    }
     const res = await apiFetch<{
       metrics: AdminMetrics;
       investors: AdminInvestorRecord[];
+      transactions?: AdminTransactionRecord[];
       adminInvite?: {
         inviteCode: string;
         referrals: ReferralMember[];
         referralEarnings: number;
       };
     }>('/api/admin/overview', { method: 'GET' }, tokenOverride);
-    setAdminLoading(false);
+    if (!silent) {
+      setAdminLoading(false);
+    }
     if (res.ok && res.data) {
       setAdminMetrics(res.data.metrics);
       setAdminInvestors(res.data.investors);
+      if (Array.isArray(res.data.transactions)) {
+        setAdminTransactions(res.data.transactions);
+      }
       if (res.data.adminInvite) {
         setAdminInviteSummary(res.data.adminInvite);
         setInviteCode(res.data.adminInvite.inviteCode);
         setReferrals(res.data.adminInvite.referrals);
         setReferralEarnings(res.data.adminInvite.referralEarnings);
       }
-    } else if (res.error) {
+    } else if (!silent && res.error) {
       showToast('error', res.error);
     }
   };
 
   useEffect(() => {
-    if (activeTab === 'admin' && accountRole === 'admin' && sessionToken) {
+    if (accountRole === 'admin' && sessionToken) {
       void fetchAdminOverview(sessionToken);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, accountRole, sessionToken]);
+  }, [accountRole, sessionToken]);
 
   const handleAuthenticate = async ({
     mode,
@@ -371,8 +414,16 @@ export default function App() {
     setSessionToken(res.data.token);
     applyServerAccount(res.data.account);
     setIsAuthenticated(true);
+    void apiFetch<{ gatewayConfigured: boolean }>(
+      '/api/payments/status',
+      { method: 'GET' },
+      res.data.token
+    ).then((statusRes) => {
+      if (statusRes.ok && statusRes.data) {
+        setGatewayConfigured(statusRes.data.gatewayConfigured);
+      }
+    });
     if (res.data.account.role === 'admin') {
-      setActiveTab('admin');
       void fetchAdminOverview(res.data.token);
       showToast('success', 'Signed in to Crest Foam Admin Console.');
     } else {
@@ -389,29 +440,49 @@ export default function App() {
 
   const handleDailyCheckIn = async () => {
     if (checkedInToday) return;
-    const res = await apiFetch<{ account: ServerAccountPayload }>('/api/account/checkin', {
-      method: 'POST',
-    });
+    const res = await apiFetch<{ account: ServerAccountPayload; message?: string }>(
+      '/api/account/checkin',
+      { method: 'POST' }
+    );
     if (!res.ok || !res.data) {
       showToast('error', res.error || 'Could not claim check-in bonus.');
       return;
     }
     applyServerAccount(res.data.account);
-    showToast('success', 'Daily check-in claimed: +300 UGX added to balance.');
+    showToast(
+      'success',
+      res.data.message || 'Daily check-in (+300 UGX) credited automatically.'
+    );
   };
 
   const handleCreatePaymentLink = async (
     amount: number,
     provider: PaymentChannel,
-    phone?: string
+    phone?: string,
+    transactionId?: string
   ) => {
-    const res = await apiFetch<GeneratedPaymentLink>('/api/payments/create-link', {
-      method: 'POST',
-      body: JSON.stringify({ amount, provider, phone: phone || investorPhone }),
-    });
+    const res = await apiFetch<GeneratedPaymentLink & { account?: ServerAccountPayload }>(
+      '/api/payments/create-link',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          amount,
+          provider,
+          phone: phone || investorPhone,
+          transactionId,
+        }),
+      }
+    );
     if (!res.ok || !res.data) {
-      return { ok: false, error: res.error || 'Unable to generate OBPay payment link.' };
+      return { ok: false, error: res.error || 'Unable to submit deposit for verification.' };
     }
+    if (res.data.account) {
+      applyServerAccount(res.data.account);
+    }
+    showToast(
+      'success',
+      res.data.message || 'Deposit submitted with your Mobile Money number for Admin verification.'
+    );
     return { ok: true, data: res.data };
   };
 
@@ -420,24 +491,49 @@ export default function App() {
     transactionId?: string,
     payerPhone?: string
   ) => {
-    const res = await apiFetch<{ account: ServerAccountPayload }>('/api/payments/verify', {
-      method: 'POST',
-      body: JSON.stringify({ txRef, transactionId, payerPhone }),
-    });
+    const res = await apiFetch<{ account: ServerAccountPayload; message?: string }>(
+      '/api/payments/verify',
+      {
+        method: 'POST',
+        body: JSON.stringify({ txRef, transactionId, payerPhone }),
+      }
+    );
     if (!res.ok || !res.data) {
-      return { ok: false, message: res.error || 'Payment verification failed.' };
+      return { ok: false, message: res.error || 'Payment submission failed.' };
     }
     applyServerAccount(res.data.account);
-    showToast('success', 'Payment verified and credited to your wallet.');
-    return { ok: true, message: 'Deposit verified and credited to your balance.' };
+    const msg =
+      res.data.message || 'Deposit details submitted for Admin verification.';
+    showToast('success', msg);
+    return { ok: true, message: msg };
   };
 
-  const handleWithdraw = async (amount: number, provider: 'MTN MoMo' | 'Airtel Money') => {
+  const handleBindWithdrawAccount = async (payload: {
+    provider: 'MTN MoMo' | 'Airtel Money';
+    accountName: string;
+    phone: string;
+  }) => {
+    const res = await apiFetch<{ account: ServerAccountPayload; message: string }>(
+      '/api/account/bind-withdraw',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    if (!res.ok || !res.data) {
+      return { ok: false, message: res.error || 'Could not bind withdrawal account.' };
+    }
+    applyServerAccount(res.data.account);
+    showToast('success', res.data.message);
+    return { ok: true, message: res.data.message };
+  };
+
+  const handleWithdraw = async (amount: number) => {
     const res = await apiFetch<{ account: ServerAccountPayload; message: string }>(
       '/api/payments/payout',
       {
         method: 'POST',
-        body: JSON.stringify({ amount, provider }),
+        body: JSON.stringify({ amount }),
       }
     );
     if (!res.ok || !res.data) {
@@ -452,7 +548,7 @@ export default function App() {
     if (balance < plan.investAmount) {
       showToast(
         'error',
-        `Need ${formatUGX(plan.investAmount - balance)} more to activate ${plan.level}. Deposit via payment gateway first.`
+        `Need ${formatUGX(plan.investAmount - balance)} more to activate ${plan.level}. Submit a deposit first.`
       );
       setTxModal({ open: true, mode: 'deposit' });
       return;
@@ -472,29 +568,41 @@ export default function App() {
   };
 
   const handleCollectDailyYield = async (investmentId: string) => {
-    const res = await apiFetch<{ account: ServerAccountPayload; collected: number }>(
-      `/api/plans/${encodeURIComponent(investmentId)}/collect`,
-      { method: 'POST' }
-    );
+    const res = await apiFetch<{
+      account: ServerAccountPayload;
+      collected: number;
+      pendingVerification?: boolean;
+    }>(`/api/plans/${encodeURIComponent(investmentId)}/collect`, { method: 'POST' });
     if (!res.ok || !res.data) {
       showToast('error', res.error || 'Could not collect daily income.');
       return;
     }
     applyServerAccount(res.data.account);
-    showToast('success', `Collected ${formatUGX(res.data.collected)} daily yield.`);
+    showToast(
+      'success',
+      res.data.pendingVerification
+        ? `Daily income (${formatUGX(res.data.collected)}) submitted for Admin verification.`
+        : `Collected ${formatUGX(res.data.collected)} daily return automatically.`
+    );
   };
 
   const handleSimulateReferral = async () => {
-    const res = await apiFetch<{ account: ServerAccountPayload; earned: number }>(
-      '/api/referrals/simulate',
-      { method: 'POST' }
-    );
+    const res = await apiFetch<{
+      account: ServerAccountPayload;
+      earned: number;
+      pendingVerification?: boolean;
+    }>('/api/referrals/simulate', { method: 'POST' });
     if (!res.ok || !res.data) {
       showToast('error', res.error || 'Could not simulate referral.');
       return;
     }
     applyServerAccount(res.data.account);
-    showToast('success', `Credited +${formatUGX(res.data.earned)} L1 referral commission (25%).`);
+    showToast(
+      'success',
+      res.data.pendingVerification
+        ? `L1 referral commission (+${formatUGX(res.data.earned)}) queued for Admin verification.`
+        : `Credited +${formatUGX(res.data.earned)} L1 referral commission (25%) after purchase.`
+    );
   };
 
   const handleUpdateProfile = async (name: string, phone: string) => {
@@ -516,6 +624,7 @@ export default function App() {
       data?: {
         metrics: AdminMetrics;
         investors: AdminInvestorRecord[];
+        transactions?: AdminTransactionRecord[];
         adminInvite?: {
           inviteCode: string;
           referrals: ReferralMember[];
@@ -533,6 +642,9 @@ export default function App() {
     }
     setAdminMetrics(res.data.metrics);
     setAdminInvestors(res.data.investors);
+    if (Array.isArray(res.data.transactions)) {
+      setAdminTransactions(res.data.transactions);
+    }
     if (res.data.adminInvite) {
       setAdminInviteSummary(res.data.adminInvite);
       setInviteCode(res.data.adminInvite.inviteCode);
@@ -639,11 +751,29 @@ export default function App() {
     const res = await apiFetch<{
       metrics: AdminMetrics;
       investors: AdminInvestorRecord[];
+      transactions?: AdminTransactionRecord[];
       message?: string;
     }>(`/api/admin/investors/${encodeURIComponent(investorId)}`, {
       method: 'DELETE',
     });
     applyAdminResponse(res, 'Could not delete investor account.');
+  };
+
+  const handleAdminVerifyTransaction = async (
+    txId: string,
+    action: 'approve' | 'reject',
+    reason?: string
+  ) => {
+    const res = await apiFetch<{
+      metrics: AdminMetrics;
+      investors: AdminInvestorRecord[];
+      transactions?: AdminTransactionRecord[];
+      message?: string;
+    }>(`/api/admin/transactions/${encodeURIComponent(txId)}/verify`, {
+      method: 'POST',
+      body: JSON.stringify({ action, reason }),
+    });
+    applyAdminResponse(res, 'Could not process transaction verification.');
   };
 
   if (!isAuthenticated) {
@@ -655,11 +785,103 @@ export default function App() {
       <PaymentLinkPage
         payment={hostedPayment}
         defaultPhone={investorPhone}
-        onConfirmPayment={(txRef, payerPhone) =>
-          handleVerifyPayment(txRef, undefined, payerPhone)
+        onConfirmPayment={(txRef, payerPhone, transactionId) =>
+          handleVerifyPayment(txRef, transactionId, payerPhone)
         }
         onBack={() => setHostedPayment(null)}
       />
+    );
+  }
+
+  const handleLogout = () => {
+    window.sessionStorage.removeItem('crest_session_token');
+    setSessionToken(null);
+    setAccountRole('investor');
+    setActiveTab('home');
+    setWithdrawFrozen(false);
+    setBoundWithdrawAccount(null);
+    setAdminMetrics({
+      totalMembers: 0,
+      totalActiveInvestors: 0,
+      totalDeposit: 0,
+      totalWithdraw: 0,
+      totalReferrals: 0,
+      activeReferrals: 0,
+      pendingVerificationsCount: 0,
+    });
+    setAdminInvestors([]);
+    setAdminTransactions([]);
+    setAdminInviteSummary({ inviteCode: '', referrals: [], referralEarnings: 0 });
+    setIsProfileOpen(false);
+    setTxModal({ open: false, mode: 'deposit' });
+    setIsRateCardOpen(false);
+    setIsAuthenticated(false);
+  };
+
+  if (accountRole === 'admin') {
+    return (
+      <div className="crest-app-backdrop min-h-screen pb-12 text-slate-900">
+        <header className="sticky top-0 z-40 border-b border-sky-100 bg-white/90 backdrop-blur-md">
+          <div className="mx-auto flex h-14 max-w-[1160px] items-center justify-between gap-4 px-4 sm:px-6">
+            <div className="flex items-center gap-2 whitespace-nowrap">
+              <svg viewBox="0 0 32 32" className="h-7 w-7" aria-hidden="true">
+                <rect x="2" y="7" width="28" height="5" rx="2.5" fill="#0284C7" />
+                <rect x="2" y="14" width="28" height="5" rx="2.5" fill="#38BDF8" />
+                <rect x="2" y="21" width="28" height="5" rx="2.5" fill="#0F172A" />
+              </svg>
+              <span className="font-display text-lg font-extrabold tracking-tight text-slate-900">
+                CREST FOAM ADMIN
+              </span>
+            </div>
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1 text-xs font-extrabold text-sky-900">
+              <ShieldCheck className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
+              Administrator Only
+            </span>
+          </div>
+        </header>
+
+        <main className="mx-auto max-w-[1160px] px-4 pt-5 sm:px-6 sm:pt-7">
+          {toast && (
+            <div
+              role="status"
+              className={`mb-4 flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs font-semibold shadow-sm ${
+                toast.kind === 'success'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : 'border-rose-200 bg-rose-50 text-rose-900'
+              }`}
+            >
+              <span>{toast.text}</span>
+              <button
+                type="button"
+                onClick={() => setToast(null)}
+                className="text-current opacity-70 hover:opacity-100 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          <AdminDashboard
+            metrics={adminMetrics}
+            investors={adminInvestors}
+            transactions={adminTransactions}
+            adminInviteCode={adminInviteSummary.inviteCode || inviteCode}
+            adminReferrals={adminInviteSummary.referrals}
+            adminReferralEarnings={adminInviteSummary.referralEarnings}
+            loading={adminLoading}
+            onRefresh={() => fetchAdminOverview(sessionToken)}
+            onVerifyTransaction={handleAdminVerifyTransaction}
+            onInviteMember={handleAdminInviteMember}
+            onRegenerateInviteCode={handleAdminRegenerateInviteCode}
+            onGrantBonus={handleAdminGrantBonus}
+            onGrantFreePlan={handleAdminGrantFreePlan}
+            onRemovePlan={handleAdminRemovePlan}
+            onToggleFreeze={handleAdminToggleFreeze}
+            onDeleteAccount={handleAdminDeleteAccount}
+            onLogout={handleLogout}
+          />
+        </main>
+      </div>
     );
   }
 
@@ -694,7 +916,6 @@ export default function App() {
                 { id: 'search', label: 'VIP Plans' },
                 { id: 'team', label: 'My Team' },
                 { id: 'calculator', label: 'Yield Calculator' },
-                ...(accountRole === 'admin' ? [{ id: 'admin' as const, label: 'Admin Panel' }] : []),
               ] as { id: AppTab; label: string }[]
             ).map((item) => (
               <button
@@ -762,9 +983,7 @@ export default function App() {
             {/* Left / Mobile Primary Column */}
             <div className="space-y-5 lg:col-span-7">
               <p className="text-center font-display text-sm font-semibold italic text-sky-900 lg:text-left">
-                {accountRole === 'admin'
-                  ? 'Crest Foam Administrator Account'
-                  : 'Crest Foam Individual Investor Account'}
+                Crest Foam Individual Investor Account
               </p>
 
               {withdrawFrozen && (
@@ -972,6 +1191,46 @@ export default function App() {
                 </div>
               </div>
 
+                {/* Official WhatsApp Group & Channel Card */}
+                <div className="flex flex-col justify-between gap-4 rounded-3xl border border-emerald-200 bg-gradient-to-r from-emerald-50 via-white to-sky-50 p-5 shadow-xs sm:flex-row sm:items-center">
+                  <div className="flex items-start gap-3.5 sm:items-center">
+                    <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-emerald-600 text-white shadow-sm">
+                      <MessageCircle className="h-6 w-6" aria-hidden="true" />
+                    </span>
+                    <div>
+                      <p className="text-xs font-extrabold tracking-wider text-emerald-800 uppercase">
+                        Official Community
+                      </p>
+                      <h2 className="text-base font-extrabold text-slate-900">
+                        Crest Foam WhatsApp Group &amp; Channel
+                      </h2>
+                      <p className="mt-0.5 text-xs font-bold text-slate-600">
+                        Join our official group and follow our channel for updates, payout alerts &amp; support.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <a
+                      href={OFFICIAL_WHATSAPP_GROUP_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl bg-emerald-600 px-4 text-xs font-extrabold text-white shadow-sm transition-colors hover:bg-emerald-700 whitespace-nowrap"
+                    >
+                      Join Group
+                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                    </a>
+                    <a
+                      href={OFFICIAL_WHATSAPP_CHANNEL_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl border border-emerald-600 bg-white px-4 text-xs font-extrabold text-emerald-800 shadow-xs transition-colors hover:bg-emerald-50 whitespace-nowrap"
+                    >
+                      Follow Channel
+                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                    </a>
+                  </div>
+                </div>
+
               {/* Featured Crest Foam Mattress Promotional Banner (Mobile/Tablet & Below KPIs) */}
               <div className="overflow-hidden rounded-3xl bg-gradient-to-br from-slate-900 via-sky-950 to-sky-900 p-6 text-white shadow-lg lg:hidden">
                 <p className="text-[11px] font-bold tracking-[0.14em] text-sky-300 uppercase">
@@ -981,7 +1240,7 @@ export default function App() {
                   Crafted for Deep Sleep & Daily Yield
                 </h2>
                 <p className="mt-2 text-xs leading-relaxed text-slate-300">
-                  Starter 10K to VIP 10 tranches from 10,000 UGX · Midnight Daily Income · 9 AM–9 PM
+                  Starter 10K to VIP 10 tranches from 10,000 UGX · Midnight Daily Income · 5 mins–2 hrs
                   Withdrawals · 25-2-1 Referrals.
                 </p>
                 <div className="mt-4 flex flex-wrap gap-2.5">
@@ -1033,6 +1292,10 @@ export default function App() {
                 </div>
               </div>
             </div>
+
+            <div className="lg:col-span-12">
+              <TransactionHistoryTable transactions={transactions} />
+            </div>
           </div>
         )}
 
@@ -1068,25 +1331,6 @@ export default function App() {
             />
           </div>
         )}
-
-        {activeTab === 'admin' && accountRole === 'admin' && (
-          <AdminDashboard
-            metrics={adminMetrics}
-            investors={adminInvestors}
-            adminInviteCode={adminInviteSummary.inviteCode || inviteCode}
-            adminReferrals={adminInviteSummary.referrals}
-            adminReferralEarnings={adminInviteSummary.referralEarnings}
-            loading={adminLoading}
-            onRefresh={() => fetchAdminOverview(sessionToken)}
-            onInviteMember={handleAdminInviteMember}
-            onRegenerateInviteCode={handleAdminRegenerateInviteCode}
-            onGrantBonus={handleAdminGrantBonus}
-            onGrantFreePlan={handleAdminGrantFreePlan}
-            onRemovePlan={handleAdminRemovePlan}
-            onToggleFreeze={handleAdminToggleFreeze}
-            onDeleteAccount={handleAdminDeleteAccount}
-          />
-        )}
       </main>
 
       {/* Mobile Bottom Thumb Navigation Bar */}
@@ -1094,11 +1338,7 @@ export default function App() {
         aria-label="Mobile bottom navigation"
         className="fixed right-0 bottom-0 left-0 z-40 border-t border-sky-100 bg-white/95 px-4 py-1.5 backdrop-blur-md lg:hidden print:hidden"
       >
-        <div
-          className={`mx-auto grid max-w-md gap-2 ${
-            accountRole === 'admin' ? 'grid-cols-4' : 'grid-cols-3'
-          }`}
-        >
+        <div className="mx-auto grid max-w-md grid-cols-3 gap-2">
           <button
             type="button"
             onClick={() => setActiveTab('home')}
@@ -1137,21 +1377,6 @@ export default function App() {
             <Users className="h-4 w-4" aria-hidden="true" />
             <span className="mt-0.5 text-xs font-bold">My Team</span>
           </button>
-
-          {accountRole === 'admin' && (
-            <button
-              type="button"
-              onClick={() => setActiveTab('admin')}
-              className={`flex min-h-[50px] flex-col items-center justify-center rounded-2xl transition-colors cursor-pointer ${
-                activeTab === 'admin'
-                  ? 'bg-sky-700 text-white shadow-sm'
-                  : 'bg-sky-50 text-sky-900 hover:bg-sky-100'
-              }`}
-            >
-              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-              <span className="mt-0.5 text-xs font-bold">Admin</span>
-            </button>
-          )}
         </div>
       </nav>
 
@@ -1159,29 +1384,25 @@ export default function App() {
       <ProfileDrawer
         isOpen={isProfileOpen}
         onClose={() => setIsProfileOpen(false)}
-        role={accountRole}
         investorName={investorName}
         investorPhone={investorPhone}
         balance={balance}
+        boundWithdrawAccount={boundWithdrawAccount}
         transactions={transactions}
         onUpdateProfile={handleUpdateProfile}
+        onBindWithdrawAccount={handleBindWithdrawAccount}
         onOpenWalletAction={(mode) => setTxModal({ open: true, mode })}
         onOpenRateSheet={() => setIsRateCardOpen(true)}
-        onOpenAdmin={() => setActiveTab('admin')}
-        onLogout={() => {
-          window.sessionStorage.removeItem('crest_session_token');
-          setSessionToken(null);
-          setAccountRole('investor');
-          setWithdrawFrozen(false);
-          setIsAuthenticated(false);
-        }}
+        onLogout={handleLogout}
       />
 
       <TransactionModal
         isOpen={txModal.open}
         mode={txModal.mode}
         balance={balance}
+        defaultName={investorName}
         defaultPhone={investorPhone}
+        boundWithdrawAccount={boundWithdrawAccount}
         hasPurchasedPlan={activeInvestments.length > 0}
         withdrawFrozen={withdrawFrozen}
         gatewayConfigured={gatewayConfigured}
@@ -1202,6 +1423,7 @@ export default function App() {
         onClose={() => setTxModal((prev) => ({ ...prev, open: false }))}
         onCreatePaymentLink={handleCreatePaymentLink}
         onVerifyPayment={handleVerifyPayment}
+        onBindWithdrawAccount={handleBindWithdrawAccount}
         onWithdraw={handleWithdraw}
       />
 

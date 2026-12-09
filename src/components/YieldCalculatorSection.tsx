@@ -471,7 +471,7 @@ export function YieldCalculatorSection({
               </div>
 
               <p className="mt-6 border-t border-slate-800 pt-4 text-xs text-slate-400">
-                Available for accounts with a purchased VIP plan · 9:00 AM to 9:00 PM daily (min 5,000 UGX).
+                Available for accounts with a purchased VIP plan · Withdrawals take 5 mins – 2 hrs (min 5,000 UGX).
               </p>
             </div>
           </div>

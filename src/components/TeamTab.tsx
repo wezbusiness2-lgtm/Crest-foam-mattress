@@ -1,6 +1,21 @@
 import React, { useState } from 'react';
-import { Check, Copy, Users, Wallet, CheckCircle2, FileSpreadsheet, Calculator } from 'lucide-react';
-import { COMMISSION_LEVELS, formatUGX } from '../data/crestPlans';
+import {
+  Calculator,
+  Check,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  FileSpreadsheet,
+  MessageCircle,
+  Users,
+  Wallet,
+} from 'lucide-react';
+import {
+  COMMISSION_LEVELS,
+  OFFICIAL_WHATSAPP_CHANNEL_URL,
+  OFFICIAL_WHATSAPP_GROUP_URL,
+  formatUGX,
+} from '../data/crestPlans';
 
 export interface ReferralMember {
   id: string;
@@ -188,6 +203,41 @@ export function TeamTab({
                 ? '2%'
                 : '1%'
               } partner rebate).`}
+        </div>
+      </div>
+
+      {/* Official WhatsApp Group & Channel */}
+      <div className="flex flex-col justify-between gap-4 rounded-2xl border border-emerald-200 bg-emerald-50/75 p-5 shadow-xs sm:flex-row sm:items-center">
+        <div className="flex items-center gap-3.5">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white">
+            <MessageCircle className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <div>
+            <p className="text-base font-extrabold text-slate-900">Official WhatsApp Group &amp; Channel</p>
+            <p className="text-xs font-bold text-slate-600">
+              Connect with Crest Foam investors and follow official channel announcements.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <a
+            href={OFFICIAL_WHATSAPP_GROUP_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-extrabold text-white shadow-sm transition-colors hover:bg-emerald-700 whitespace-nowrap"
+          >
+            Join Group
+            <ExternalLink className="h-4 w-4" aria-hidden="true" />
+          </a>
+          <a
+            href={OFFICIAL_WHATSAPP_CHANNEL_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-emerald-600 bg-white px-4 text-xs font-extrabold text-emerald-800 shadow-xs transition-colors hover:bg-emerald-50 whitespace-nowrap"
+          >
+            Follow Channel
+            <ExternalLink className="h-4 w-4" aria-hidden="true" />
+          </a>
         </div>
       </div>
 

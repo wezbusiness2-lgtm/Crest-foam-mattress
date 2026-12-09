@@ -3,11 +3,15 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   Check,
+  CheckCircle2,
+  Clock,
   Copy,
   Gift,
   Layers,
   Link2,
   Lock,
+  LogOut,
+  ReceiptText,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -16,9 +20,14 @@ import {
   UserCheck,
   UserPlus,
   Users,
+  XCircle,
 } from 'lucide-react';
 import { VIP_PLANS, formatUGX } from '../data/crestPlans';
-import { ActiveInvestment } from './InvestorAccountModal';
+import {
+  ActiveInvestment,
+  BoundWithdrawAccount,
+  WalletTransaction,
+} from './InvestorAccountModal';
 import { ReferralMember } from './TeamTab';
 
 export interface AdminMetrics {
@@ -28,6 +37,26 @@ export interface AdminMetrics {
   totalWithdraw: number;
   totalReferrals: number;
   activeReferrals: number;
+  pendingVerificationsCount?: number;
+}
+
+export interface AdminTransactionRecord {
+  id: string;
+  accountId: string;
+  memberName: string;
+  memberPhone: string;
+  type: WalletTransaction['type'];
+  label: string;
+  amount: number;
+  netAmount?: number;
+  channel?: string;
+  submittedTxId?: string;
+  submittedPhone?: string;
+  timestamp: string;
+  status: string;
+  verificationState: 'pending' | 'verified' | 'rejected';
+  gatewayConfirmed?: boolean;
+  verifiedAt?: string;
 }
 
 export interface AdminInvestorRecord {
@@ -46,6 +75,7 @@ export interface AdminInvestorRecord {
   totalReferrals: number;
   activeReferrals: number;
   withdrawFrozen: boolean;
+  boundWithdrawAccount?: BoundWithdrawAccount | null;
   createdAt: string;
   activeInvestments: ActiveInvestment[];
 }
@@ -60,11 +90,17 @@ export interface InvitedMemberResult {
 interface AdminDashboardProps {
   metrics: AdminMetrics;
   investors: AdminInvestorRecord[];
+  transactions: AdminTransactionRecord[];
   adminInviteCode: string;
   adminReferrals: ReferralMember[];
   adminReferralEarnings: number;
   loading: boolean;
   onRefresh: () => Promise<void>;
+  onVerifyTransaction: (
+    txId: string,
+    action: 'approve' | 'reject',
+    reason?: string
+  ) => Promise<void>;
   onInviteMember: (payload: {
     name: string;
     phone: string;
@@ -76,18 +112,22 @@ interface AdminDashboardProps {
   onRemovePlan: (investorId: string, investmentId: string) => Promise<void>;
   onToggleFreeze: (investorId: string, frozen: boolean) => Promise<void>;
   onDeleteAccount: (investorId: string) => Promise<void>;
+  onLogout?: () => void;
 }
 
 type InvestorFilter = 'all' | 'active' | 'frozen';
+type TxQueueFilter = 'pending' | 'all' | 'deposit' | 'withdraw' | 'referral' | 'verified';
 
 export function AdminDashboard({
   metrics,
   investors,
+  transactions,
   adminInviteCode,
   adminReferrals,
   adminReferralEarnings,
   loading,
   onRefresh,
+  onVerifyTransaction,
   onInviteMember,
   onRegenerateInviteCode,
   onGrantBonus,
@@ -95,9 +135,11 @@ export function AdminDashboard({
   onRemovePlan,
   onToggleFreeze,
   onDeleteAccount,
+  onLogout,
 }: AdminDashboardProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [filter, setFilter] = useState<InvestorFilter>('all');
+  const [txFilter, setTxFilter] = useState<TxQueueFilter>('pending');
   const [bonusAmounts, setBonusAmounts] = useState<Record<string, string>>({});
   const [bonusReasons, setBonusReasons] = useState<Record<string, string>>({});
   const [selectedPlanIds, setSelectedPlanIds] = useState<Record<string, string>>({});
@@ -162,6 +204,20 @@ export function AdminDashboard({
     });
   };
 
+  const pendingTransactions = useMemo(
+    () => transactions.filter((t) => t.verificationState === 'pending'),
+    [transactions]
+  );
+
+  const filteredTransactions = useMemo(() => {
+    if (txFilter === 'pending') return transactions.filter((t) => t.verificationState === 'pending');
+    if (txFilter === 'deposit') return transactions.filter((t) => t.type === 'deposit');
+    if (txFilter === 'withdraw') return transactions.filter((t) => t.type === 'withdraw');
+    if (txFilter === 'referral') return transactions.filter((t) => t.type === 'referral');
+    if (txFilter === 'verified') return transactions.filter((t) => t.verificationState === 'verified');
+    return transactions;
+  }, [transactions, txFilter]);
+
   const filteredInvestors = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return investors.filter((inv) => {
@@ -203,15 +259,28 @@ export function AdminDashboard({
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => void onRefresh()}
-          className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-4 text-xs font-bold text-sky-800 transition-colors hover:bg-sky-100 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
-          {loading ? 'Refreshing...' : 'Refresh Data'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void onRefresh()}
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-4 text-xs font-bold text-sky-800 transition-colors hover:bg-sky-100 disabled:opacity-60 whitespace-nowrap cursor-pointer"
+          >
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            {loading ? 'Refreshing...' : 'Refresh Data'}
+          </button>
+
+          {onLogout && (
+            <button
+              type="button"
+              onClick={onLogout}
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 text-xs font-bold text-rose-700 transition-colors hover:bg-rose-100 whitespace-nowrap cursor-pointer"
+            >
+              <LogOut className="h-4 w-4" aria-hidden="true" />
+              Logout
+            </button>
+          )}
+        </div>
       </div>
 
       {/* 4 Headline KPI Cards */}
@@ -261,9 +330,371 @@ export function AdminDashboard({
           <p className="mt-2 font-mono text-xl font-extrabold text-slate-900 tabular-nums sm:text-2xl">
             {formatUGX(metrics.totalWithdraw)}
           </p>
-          <p className="mt-1 text-[11px] text-slate-500">Processed member payouts</p>
+          <p className="mt-1 text-[11px] text-slate-500">Verified payouts</p>
         </div>
       </div>
+
+      {/* All Registered Members Live Directory */}
+      <section
+        aria-label="All Registered Members"
+        className="rounded-3xl border border-sky-200 bg-white p-5 shadow-xs sm:p-6"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3.5">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-50 text-sky-700">
+              <Users className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <div>
+              <h2 className="text-base font-extrabold text-slate-900">
+                All Registered Members ({investors.length})
+              </h2>
+              <p className="text-xs font-bold text-slate-600">
+                Every member who registers on Crest Foam appears here automatically (newest first).
+              </p>
+            </div>
+          </div>
+          <span className="rounded-lg bg-emerald-50 px-3 py-1 text-xs font-extrabold text-emerald-800">
+            Live Sync Active
+          </span>
+        </div>
+
+        <div className="mt-4 overflow-x-auto rounded-2xl border border-slate-200">
+          {investors.length === 0 ? (
+            <div className="p-6 text-center text-xs font-bold text-slate-600">
+              No registered members yet.
+            </div>
+          ) : (
+            <table className="w-full min-w-[740px] border-collapse text-left">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-extrabold tracking-wide text-slate-700 uppercase">
+                  <th scope="col" className="px-4 py-3">
+                    Member Name &amp; Phone
+                  </th>
+                  <th scope="col" className="px-4 py-3">
+                    Invite Code / Sponsor
+                  </th>
+                  <th scope="col" className="px-4 py-3">
+                    Bound Withdraw Account
+                  </th>
+                  <th scope="col" className="px-4 py-3 text-right">
+                    Balance (UGX)
+                  </th>
+                  <th scope="col" className="px-4 py-3 text-right">
+                    Registered
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200/80 text-xs">
+                {investors.map((inv) => (
+                  <tr key={inv.id} className="bg-white hover:bg-sky-50/40">
+                    <td className="px-4 py-3 align-middle whitespace-nowrap">
+                      <p className="font-extrabold text-slate-900">{inv.name}</p>
+                      <p className="mt-0.5 font-mono text-[11px] font-bold text-slate-600">
+                        {inv.phone}
+                      </p>
+                    </td>
+                    <td className="px-4 py-3 align-middle">
+                      <p className="font-mono font-extrabold text-sky-800">{inv.inviteCode}</p>
+                      <p className="mt-0.5 text-[11px] font-bold text-slate-600">
+                        {inv.referredByName
+                          ? `Sponsor: ${inv.referredByName}`
+                          : 'Direct Registration'}
+                      </p>
+                    </td>
+                    <td className="px-4 py-3 align-middle font-mono">
+                      {inv.boundWithdrawAccount ? (
+                        <>
+                          <p className="font-extrabold text-emerald-800">
+                            {inv.boundWithdrawAccount.provider} · {inv.boundWithdrawAccount.phone}
+                          </p>
+                          <p className="mt-0.5 font-sans text-[11px] font-bold text-slate-600">
+                            {inv.boundWithdrawAccount.accountName}
+                          </p>
+                        </>
+                      ) : (
+                        <span className="font-sans font-bold text-slate-500">Not bound yet</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-right align-middle font-mono text-sm font-extrabold text-slate-900 tabular-nums whitespace-nowrap">
+                      {formatUGX(inv.balance)}
+                    </td>
+                    <td className="px-4 py-3 text-right align-middle font-mono text-[11px] font-bold text-slate-600 whitespace-nowrap">
+                      {inv.createdAt}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </section>
+
+      {/* Admin Transaction Verification Center */}
+      <section
+        aria-label="Admin Transaction Verification"
+        className="rounded-3xl border border-sky-200 bg-white p-5 shadow-xs sm:p-6"
+      >
+        <div className="flex flex-col justify-between gap-4 border-b border-slate-100 pb-4 lg:flex-row lg:items-center">
+          <div className="flex items-center gap-3">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-800">
+              <ReceiptText className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-lg font-extrabold text-slate-900">
+                  Transaction Verification Center
+                </h2>
+                <span
+                  className={`rounded-md px-2.5 py-0.5 text-xs font-extrabold ${
+                    pendingTransactions.length > 0
+                      ? 'bg-amber-100 text-amber-950 border border-amber-300'
+                      : 'bg-emerald-100 text-emerald-900'
+                  }`}
+                >
+                  {pendingTransactions.length} Pending Verification
+                </span>
+              </div>
+              <p className="text-xs font-bold text-slate-600">
+                Approve or reject investor Deposits (Mobile Money number &amp; Ref) and Withdrawals. Check-ins, daily returns, and referral commissions after purchase settle automatically.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100 p-1">
+            {(
+              [
+                { id: 'pending', label: `Pending (${pendingTransactions.length})` },
+                { id: 'all', label: `All (${transactions.length})` },
+                {
+                  id: 'deposit',
+                  label: `Deposits (${transactions.filter((t) => t.type === 'deposit').length})`,
+                },
+                {
+                  id: 'withdraw',
+                  label: `Withdrawals (${transactions.filter((t) => t.type === 'withdraw').length})`,
+                },
+                {
+                  id: 'verified',
+                  label: `Verified (${transactions.filter((t) => t.verificationState === 'verified').length})`,
+                },
+              ] as Array<{ id: TxQueueFilter; label: string }>
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setTxFilter(tab.id)}
+                className={`min-h-[38px] rounded-lg px-3 text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer ${
+                  txFilter === tab.id
+                    ? tab.id === 'pending' && pendingTransactions.length > 0
+                      ? 'bg-amber-600 text-white shadow-xs'
+                      : 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-700 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="mt-4 overflow-x-auto rounded-2xl border border-slate-200">
+          {filteredTransactions.length === 0 ? (
+            <div className="p-8 text-center">
+              <p className="text-sm font-extrabold text-slate-800">
+                {txFilter === 'pending'
+                  ? 'No transactions awaiting verification right now.'
+                  : 'No transactions in this filter.'}
+              </p>
+              <p className="mt-1 text-xs font-bold text-slate-600">
+                Submitted investor deposits and withdrawals appear here for Admin verification.
+              </p>
+            </div>
+          ) : (
+            <table className="w-full min-w-[820px] border-collapse text-left">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-extrabold tracking-wide text-slate-700 uppercase">
+                  <th scope="col" className="px-4 py-3">
+                    Member
+                  </th>
+                  <th scope="col" className="px-4 py-3">
+                    Type &amp; Details
+                  </th>
+                  <th scope="col" className="px-4 py-3">
+                    Phone &amp; Reference
+                  </th>
+                  <th scope="col" className="px-4 py-3 text-right">
+                    Amount (UGX)
+                  </th>
+                  <th scope="col" className="px-4 py-3 text-right">
+                    Status
+                  </th>
+                  <th scope="col" className="px-4 py-3 text-right">
+                    Admin Action
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200/80 text-xs">
+                {filteredTransactions.map((tx) => {
+                  const isPending = tx.verificationState === 'pending';
+                  const isRejected = tx.verificationState === 'rejected';
+                  const isSuccessfulWithdraw =
+                    !isPending && !isRejected && tx.type === 'withdraw';
+                  const rowBg = isPending
+                    ? 'bg-amber-50/75'
+                    : isRejected
+                    ? 'bg-rose-50/70'
+                    : isSuccessfulWithdraw
+                    ? 'bg-emerald-50/90'
+                    : 'bg-white';
+                  const catLabel =
+                    tx.type === 'deposit'
+                      ? 'Deposit'
+                      : tx.type === 'withdraw'
+                      ? 'Withdraw'
+                      : tx.type === 'referral'
+                      ? 'Referral Bonus'
+                      : tx.type === 'yield'
+                      ? 'Daily Yield'
+                      : tx.type === 'checkin'
+                      ? 'Check-in'
+                      : tx.type === 'invest'
+                      ? 'Mattress Plan'
+                      : 'Bonus';
+
+                  return (
+                    <tr key={tx.id} className={rowBg}>
+                      <td className="px-4 py-3 align-middle whitespace-nowrap">
+                        <p className="font-extrabold text-slate-900">{tx.memberName}</p>
+                        <p className="mt-0.5 font-mono text-[11px] font-bold text-slate-600">
+                          {tx.memberPhone}
+                        </p>
+                      </td>
+                      <td className="px-4 py-3 align-middle">
+                        <p className="font-extrabold text-slate-900">
+                          {catLabel}
+                          {tx.channel ? ` · ${tx.channel}` : ''}
+                        </p>
+                        <p className="mt-0.5 text-[11px] font-bold text-slate-600">{tx.label}</p>
+                        <p className="mt-0.5 font-mono text-[11px] font-bold text-slate-500">
+                          {tx.timestamp}
+                        </p>
+                      </td>
+                      <td className="px-4 py-3 align-middle font-mono">
+                        {tx.type === 'withdraw' ? (
+                          <>
+                            <p className="font-extrabold text-emerald-900">
+                              Bound No: {tx.submittedPhone || tx.memberPhone}
+                            </p>
+                            <p className="mt-0.5 font-sans text-[11px] font-bold text-slate-600">
+                              {tx.channel || 'MoMo'} Bound Account
+                            </p>
+                            {tx.gatewayConfirmed && (
+                              <span className="mt-1 inline-flex items-center gap-1 rounded bg-emerald-100 px-1.5 py-0.5 font-sans text-[10px] font-extrabold text-emerald-800">
+                                OBPay Payout Sent
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <p className="font-extrabold text-slate-900">
+                              No: {tx.submittedPhone || tx.memberPhone}
+                            </p>
+                            <p className="mt-0.5 font-bold text-sky-800">
+                              {tx.submittedTxId ? `Ref: ${tx.submittedTxId}` : 'System Verified'}
+                            </p>
+                            {tx.gatewayConfirmed && (
+                              <span className="mt-1 inline-flex items-center gap-1 rounded bg-emerald-100 px-1.5 py-0.5 font-sans text-[10px] font-extrabold text-emerald-800">
+                                OBPay Confirmed
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right align-middle font-mono text-sm font-extrabold tabular-nums whitespace-nowrap">
+                        <span
+                          className={
+                            isSuccessfulWithdraw
+                              ? 'text-emerald-800'
+                              : tx.amount >= 0
+                              ? 'text-slate-900'
+                              : 'text-slate-800'
+                          }
+                        >
+                          {tx.amount > 0 ? `+${formatUGX(tx.amount)}` : formatUGX(tx.amount)}
+                        </span>
+                        {tx.type === 'withdraw' && typeof tx.netAmount === 'number' && (
+                          <p className="mt-0.5 text-[11px] font-bold text-emerald-700">
+                            Net Payout: {formatUGX(tx.netAmount)}
+                          </p>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right align-middle whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold whitespace-nowrap ${
+                            isPending
+                              ? 'border border-amber-300 bg-amber-100 text-amber-950'
+                              : isRejected
+                              ? 'border border-rose-300 bg-rose-100 text-rose-900'
+                              : isSuccessfulWithdraw
+                              ? 'bg-emerald-600 text-white shadow-xs'
+                              : tx.type === 'deposit'
+                              ? 'border border-sky-200 bg-sky-100 text-sky-900'
+                              : tx.type === 'referral'
+                              ? 'border border-violet-200 bg-violet-100 text-violet-900'
+                              : 'border border-slate-200 bg-slate-100 text-slate-800'
+                          }`}
+                        >
+                          {isPending && <Clock className="h-3 w-3" aria-hidden="true" />}
+                          {isSuccessfulWithdraw && (
+                            <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                          )}
+                          {isRejected && <XCircle className="h-3 w-3" aria-hidden="true" />}
+                          {tx.status}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right align-middle whitespace-nowrap">
+                        {isPending ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busyKey === `verify-${tx.id}`}
+                              onClick={() =>
+                                void runAction(`verify-${tx.id}`, () =>
+                                  onVerifyTransaction(tx.id, 'approve')
+                                )
+                              }
+                              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-emerald-600 px-3 text-xs font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+                            >
+                              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                              Verify
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyKey === `verify-${tx.id}`}
+                              onClick={() =>
+                                void runAction(`verify-${tx.id}`, () =>
+                                  onVerifyTransaction(tx.id, 'reject')
+                                )
+                              }
+                              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-extrabold text-rose-700 hover:bg-rose-100 disabled:opacity-60 cursor-pointer"
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="font-mono text-[11px] font-bold text-slate-500">
+                            {tx.verifiedAt || 'Processed'}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </section>
 
       {/* Admin Member Invitation & System Referral Link */}
       <section
@@ -536,6 +967,11 @@ export function AdminDashboard({
                       {investor.phone} · Invite: {investor.inviteCode}
                       {investor.referredByName ? ` · Invited by: ${investor.referredByName}` : ''} · Joined:{' '}
                       {investor.createdAt}
+                    </p>
+                    <p className="mt-1 font-mono text-xs font-bold text-slate-700">
+                      {investor.boundWithdrawAccount
+                        ? `Bound Withdraw: ${investor.boundWithdrawAccount.provider} · ${investor.boundWithdrawAccount.accountName} (${investor.boundWithdrawAccount.phone})`
+                        : 'Bound Withdraw: Not bound yet'}
                     </p>
                   </div>
 

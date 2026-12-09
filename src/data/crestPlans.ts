@@ -45,13 +45,13 @@ export const CORE_FUNDING_RULES: CoreFundingRule[] = [
     id: 'minimum-withdrawal',
     label: 'Minimum Withdrawal',
     value: '5,000 UGX',
-    detail: 'Available 24/7 automatically for accounts with an active mattress plan.',
+    detail: 'Available for accounts with an active mattress plan; processed within 5 mins – 2 hrs after Admin verification.',
   },
   {
     id: 'withdrawal-window',
-    label: 'Withdrawal Hours',
-    value: '24 Hours · Automatic',
-    detail: 'Automatic Mobile Money payouts processed 24/7 for accounts with an active mattress plan.',
+    label: 'Withdrawal Processing Time',
+    value: '5 mins – 2 hrs',
+    detail: 'Mobile Money payouts to your bound account take 5 mins – 2 hrs once verified by Admin.',
   },
   {
     id: 'withdrawal-fee',
@@ -271,6 +271,12 @@ export const FUNDING_CONSTANTS = {
   withdrawStartHour: 0,
   withdrawEndHour: 24,
 } as const;
+
+export const OFFICIAL_WHATSAPP_GROUP_URL =
+  'https://chat.whatsapp.com/G4swoNZFaX9JLBvgMmWPiV?s=cl&p=a&iam=2';
+
+export const OFFICIAL_WHATSAPP_CHANNEL_URL =
+  'https://whatsapp.com/channel/0029VbELJNy3gvWYENc5Sy2j';
 
 export function isWithinWithdrawalWindow(): boolean {
   return true;

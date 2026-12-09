@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowLeft, CheckCircle2, Lock, Smartphone, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Clock, Lock, Smartphone, ShieldCheck } from 'lucide-react';
 import { formatUGX } from '../data/crestPlans';
 import { PaymentChannel } from './TransactionModal';
 
@@ -16,7 +16,8 @@ interface PaymentLinkPageProps {
   defaultPhone: string;
   onConfirmPayment: (
     txRef: string,
-    payerPhone: string
+    payerPhone: string,
+    transactionId?: string
   ) => Promise<{ ok: boolean; message: string }>;
   onBack: () => void;
 }
@@ -69,10 +70,10 @@ export function PaymentLinkPage({
           {/* Header Banner */}
           <div className="bg-gradient-to-br from-sky-600 to-sky-800 px-6 py-5 text-white">
             <div className="flex items-center justify-between text-xs text-sky-100">
-              <span className="font-bold tracking-wider uppercase">OBPay Checkout</span>
+              <span className="font-bold tracking-wider uppercase">Deposit Verification</span>
               <span className="inline-flex items-center gap-1 font-mono">
                 <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                OBPay UGX
+                UGX
               </span>
             </div>
             <p className="mt-2 font-mono text-3xl font-extrabold tracking-tight tabular-nums">
@@ -85,12 +86,14 @@ export function PaymentLinkPage({
 
           {completed ? (
             <div className="space-y-4 p-6 text-center">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
-                <CheckCircle2 className="h-8 w-8" aria-hidden="true" />
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-amber-100 text-amber-800">
+                <Clock className="h-8 w-8" aria-hidden="true" />
               </div>
-              <h2 className="text-xl font-bold text-slate-900">Payment Verified</h2>
-              <p className="text-sm text-slate-600">
-                {formatUGX(payment.amount)} has been credited to your Crest Foam wallet.
+              <h2 className="text-xl font-bold text-slate-900">Submitted for Admin Verification</h2>
+              <p className="text-sm font-semibold text-slate-600">
+                {formatUGX(payment.amount)} (Ref:{' '}
+                <span className="font-mono text-slate-900">{payment.txRef}</span>)
+                and number <span className="font-mono text-slate-900">{payerPhone}</span> is awaiting Admin verification.
               </p>
               <button
                 type="button"
@@ -124,51 +127,28 @@ export function PaymentLinkPage({
                 </div>
               </div>
 
-              {channel !== 'Card / Bank' ? (
-                <>
-                  <div>
-                    <label
-                      htmlFor="checkout-momo-phone"
-                      className="block text-xs font-semibold text-slate-700"
-                    >
-                      {channel} Number
-                    </label>
-                    <div className="relative mt-1.5">
-                      <Smartphone
-                        className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
-                        aria-hidden="true"
-                      />
-                      <input
-                        id="checkout-momo-phone"
-                        type="tel"
-                        value={payerPhone}
-                        onChange={(e) => setPayerPhone(e.target.value)}
-                        placeholder="07XXXXXXXX or +2567XXXXXXXX"
-                        className="min-h-[48px] w-full rounded-xl border border-slate-300 pr-4 pl-10 font-mono text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-600">
-                    <p className="font-semibold text-slate-800">
-                      {channel === 'MTN MoMo' ? 'MTN MoMo (*165#)' : 'Airtel Money (*185#)'} Prompt
-                    </p>
-                    <p className="mt-1 leading-relaxed">
-                      Approve the {formatUGX(payment.amount)} Mobile Money prompt on your phone
-                      with reference <span className="font-mono font-semibold">{payment.txRef}</span>,
-                      then tap Confirm Payment below.
-                    </p>
-                  </div>
-                </>
-              ) : (
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-600">
-                  <p className="font-semibold text-slate-800">Bank / Visa / Mastercard Transfer</p>
-                  <p className="mt-1 leading-relaxed">
-                    Reference <span className="font-mono font-semibold">{payment.txRef}</span> is
-                    ready for {formatUGX(payment.amount)} UGX settlement.
-                  </p>
+              <div>
+                <label
+                  htmlFor="checkout-momo-phone"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  {channel} Phone / Account Number
+                </label>
+                <div className="relative mt-1.5">
+                  <Smartphone
+                    className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="checkout-momo-phone"
+                    type="tel"
+                    value={payerPhone}
+                    onChange={(e) => setPayerPhone(e.target.value)}
+                    placeholder="07XXXXXXXX or +2567XXXXXXXX"
+                    className="min-h-[48px] w-full rounded-xl border border-slate-300 pr-4 pl-10 font-mono text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
+                  />
                 </div>
-              )}
+              </div>
 
               {error && (
                 <p className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
@@ -179,14 +159,14 @@ export function PaymentLinkPage({
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="min-h-[48px] w-full rounded-xl bg-emerald-600 text-sm font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+                className="min-h-[48px] w-full rounded-xl bg-sky-600 text-sm font-bold text-white shadow-sm hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
               >
-                {isSubmitting ? 'Confirming Payment...' : `Pay ${formatUGX(payment.amount)} Now`}
+                {isSubmitting ? 'Submitting...' : `Submit ${formatUGX(payment.amount)} for Admin Verification`}
               </button>
 
               <div className="flex items-center justify-center gap-1.5 pt-1 text-[11px] text-slate-500">
                 <ShieldCheck className="h-4 w-4 text-sky-600" aria-hidden="true" />
-                <span>Instant wallet credit upon verification</span>
+                <span>Wallet credits after Admin verifies your deposit &amp; number</span>
               </div>
             </form>
           )}

@@ -7,6 +7,13 @@ import {
   formatUGX,
 } from '../data/crestPlans';
 
+export interface BoundWithdrawAccount {
+  provider: 'MTN MoMo' | 'Airtel Money';
+  accountName: string;
+  phone: string;
+  boundAt: string;
+}
+
 export interface ActiveInvestment {
   id: string;
   plan: VipPlan;
@@ -17,10 +24,17 @@ export interface ActiveInvestment {
 
 export interface WalletTransaction {
   id: string;
-  type: 'bonus' | 'checkin' | 'deposit' | 'invest' | 'yield' | 'withdraw';
+  type: 'bonus' | 'referral' | 'checkin' | 'deposit' | 'invest' | 'yield' | 'withdraw';
   label: string;
   amount: number;
   timestamp: string;
+  channel?: string;
+  status?: string;
+  verificationState?: 'pending' | 'verified' | 'rejected';
+  txRef?: string;
+  submittedTxId?: string;
+  submittedPhone?: string;
+  verifiedAt?: string;
 }
 
 interface InvestorAccountModalProps {
@@ -527,7 +541,7 @@ export function InvestorAccountModal({
                       htmlFor="wallet-withdraw-amount"
                       className="block text-xs font-medium text-slate-700"
                     >
-                      Withdrawal Amount (Minimum 5,000 UGX · 16% Fee · 24hr Automatic)
+                      Withdrawal Amount (Minimum 5,000 UGX · 16% Fee · 5 mins – 2 hrs)
                     </label>
                     <input
                       id="wallet-withdraw-amount"

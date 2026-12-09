@@ -2,15 +2,18 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
+  CheckCircle2,
+  Clock,
   ExternalLink,
+  Link2,
+  Lock,
   ShieldCheck,
   Smartphone,
+  UserRound,
   X,
 } from 'lucide-react';
-import {
-  FUNDING_CONSTANTS,
-  formatUGX,
-} from '../data/crestPlans';
+import { FUNDING_CONSTANTS, formatUGX } from '../data/crestPlans';
+import { BoundWithdrawAccount } from './InvestorAccountModal';
 
 export type PaymentChannel = 'MTN MoMo' | 'Airtel Money' | 'Card / Bank';
 
@@ -28,7 +31,9 @@ interface TransactionModalProps {
   isOpen: boolean;
   mode: 'deposit' | 'withdraw';
   balance: number;
+  defaultName: string;
   defaultPhone: string;
+  boundWithdrawAccount: BoundWithdrawAccount | null;
   hasPurchasedPlan: boolean;
   withdrawFrozen?: boolean;
   gatewayConfigured: boolean;
@@ -38,43 +43,70 @@ interface TransactionModalProps {
   onCreatePaymentLink: (
     amount: number,
     provider: PaymentChannel,
-    phone?: string
+    phone?: string,
+    transactionId?: string
   ) => Promise<{ ok: boolean; data?: GeneratedPaymentLink; error?: string }>;
   onVerifyPayment: (
     txRef: string,
     transactionId?: string,
     payerPhone?: string
   ) => Promise<{ ok: boolean; message: string }>;
-  onWithdraw: (
-    amount: number,
-    provider: 'MTN MoMo' | 'Airtel Money',
-    phone?: string
-  ) => Promise<{ ok: boolean; message: string }>;
+  onBindWithdrawAccount: (payload: {
+    provider: 'MTN MoMo' | 'Airtel Money';
+    accountName: string;
+    phone: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  onWithdraw: (amount: number) => Promise<{ ok: boolean; message: string }>;
 }
 
 export function TransactionModal({
   isOpen,
   mode,
   balance,
+  defaultName,
   defaultPhone,
+  boundWithdrawAccount,
   hasPurchasedPlan,
   withdrawFrozen = false,
   gatewayConfigured,
   onExplorePlans,
-  onOpenHostedPayment,
   onClose,
   onCreatePaymentLink,
   onVerifyPayment,
+  onBindWithdrawAccount,
   onWithdraw,
 }: TransactionModalProps) {
   const [activeMode, setActiveMode] = useState<'deposit' | 'withdraw'>(mode);
   const [provider, setProvider] = useState<PaymentChannel>('MTN MoMo');
-  const [withdrawProvider, setWithdrawProvider] = useState<'MTN MoMo' | 'Airtel Money'>('MTN MoMo');
   const [amountInput, setAmountInput] = useState(mode === 'deposit' ? '20000' : '5000');
   const [payerPhone, setPayerPhone] = useState(defaultPhone);
+
+  // Inline Bind Withdraw Account state (when investor has not bound yet)
+  const [bindProvider, setBindProvider] = useState<'MTN MoMo' | 'Airtel Money'>('MTN MoMo');
+  const [bindAccountName, setBindAccountName] = useState(defaultName);
+  const [bindPhone, setBindPhone] = useState(defaultPhone);
+  const [isBinding, setIsBinding] = useState(false);
+
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [paymentLink, setPaymentLink] = useState<GeneratedPaymentLink | null>(null);
-  const [isAutoChecking, setIsAutoChecking] = useState(false);
+  const [liveGatewaySession, setLiveGatewaySession] = useState<{
+    txRef: string;
+    amount: number;
+    provider: PaymentChannel;
+    phone: string;
+    checkoutUrl: string;
+    promptSent?: boolean;
+    message?: string;
+  } | null>(null);
+  const [submittedRequest, setSubmittedRequest] = useState<{
+    kind: 'deposit' | 'withdraw';
+    amount: number;
+    channel: string;
+    accountName?: string;
+    phone: string;
+    txRef?: string;
+    checkoutUrl?: string;
+    mode?: 'live' | 'crest_pay';
+  } | null>(null);
   const [status, setStatus] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
@@ -82,54 +114,14 @@ export function TransactionModal({
       setActiveMode(mode);
       setAmountInput(mode === 'deposit' ? '20000' : '5000');
       setPayerPhone(defaultPhone);
-      setPaymentLink(null);
-      setIsAutoChecking(false);
+      setBindProvider(boundWithdrawAccount?.provider ?? 'MTN MoMo');
+      setBindAccountName(boundWithdrawAccount?.accountName ?? defaultName);
+      setBindPhone(boundWithdrawAccount?.phone ?? defaultPhone);
+      setLiveGatewaySession(null);
+      setSubmittedRequest(null);
       setStatus(null);
     }
-  }, [isOpen, mode, defaultPhone]);
-
-  // Automatically poll live OBPay deposits so approved Mobile Money prompts reflect immediately
-  useEffect(() => {
-    if (!isOpen || activeMode !== 'deposit' || !paymentLink || paymentLink.mode !== 'live') {
-      return;
-    }
-
-    let cancelled = false;
-    let attempts = 0;
-    const maxAttempts = 30;
-    setIsAutoChecking(true);
-
-    const intervalId = window.setInterval(async () => {
-      if (cancelled) return;
-      attempts += 1;
-      const res = await onVerifyPayment(
-        paymentLink.txRef,
-        undefined,
-        payerPhone.trim()
-      );
-      if (cancelled) return;
-
-      if (res.ok) {
-        window.clearInterval(intervalId);
-        setIsAutoChecking(false);
-        setPaymentLink(null);
-        setStatus({
-          kind: 'success',
-          text: `${formatUGX(paymentLink.amount)} credited to your investor account!`,
-        });
-      } else if (attempts >= maxAttempts) {
-        window.clearInterval(intervalId);
-        setIsAutoChecking(false);
-      }
-    }, 4000);
-
-    return () => {
-      cancelled = true;
-      setIsAutoChecking(false);
-      window.clearInterval(intervalId);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, activeMode, paymentLink?.txRef]);
+  }, [isOpen, mode, defaultName, defaultPhone, boundWithdrawAccount]);
 
   if (!isOpen) return null;
 
@@ -137,19 +129,86 @@ export function TransactionModal({
   const withdrawFee = parsedAmount * FUNDING_CONSTANTS.withdrawalFeeRate;
   const netWithdraw = Math.max(0, parsedAmount - withdrawFee);
 
+  const handleBindAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setStatus(null);
+    const cleanedPhone = bindPhone.replace(/[\s()-]+/g, '');
+    const cleanedName = bindAccountName.trim();
+
+    if (cleanedName.length < 2) {
+      setStatus({
+        kind: 'error',
+        text: 'Enter the registered Mobile Money account name (at least 2 characters).',
+      });
+      return;
+    }
+    if (!/^(\+?256|0)?7\d{8}$|^\+?\d{10,13}$/.test(cleanedPhone)) {
+      setStatus({
+        kind: 'error',
+        text: `Enter a valid ${bindProvider} phone number to bind (e.g., 0772000111).`,
+      });
+      return;
+    }
+
+    setIsBinding(true);
+    const res = await onBindWithdrawAccount({
+      provider: bindProvider,
+      accountName: cleanedName,
+      phone: cleanedPhone,
+    });
+    setIsBinding(false);
+
+    setStatus({
+      kind: res.ok ? 'success' : 'error',
+      text: res.message,
+    });
+  };
+
+  const handleConfirmLiveGateway = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!liveGatewaySession) return;
+    setStatus(null);
+
+    setIsSubmitting(true);
+    const res = await onVerifyPayment(
+      liveGatewaySession.txRef,
+      undefined,
+      liveGatewaySession.phone
+    );
+    setIsSubmitting(false);
+
+    if (!res.ok) {
+      setStatus({ kind: 'error', text: res.message });
+      return;
+    }
+
+    setSubmittedRequest({
+      kind: 'deposit',
+      amount: liveGatewaySession.amount,
+      channel: liveGatewaySession.provider,
+      phone: liveGatewaySession.phone,
+      txRef: liveGatewaySession.txRef,
+      checkoutUrl: liveGatewaySession.checkoutUrl,
+      mode: 'live',
+    });
+    setLiveGatewaySession(null);
+    setStatus({ kind: 'success', text: res.message });
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setStatus(null);
 
     if (activeMode === 'deposit') {
-      if (parsedAmount < FUNDING_CONSTANTS.minDeposit) {
+      const cleanedPhone = payerPhone.replace(/[\s()-]+/g, '');
+
+      if (parsedAmount < FUNDING_CONSTANTS.minDeposit || parsedAmount > 100_000_000) {
         setStatus({
           kind: 'error',
-          text: `Minimum deposit is ${formatUGX(FUNDING_CONSTANTS.minDeposit)}.`,
+          text: `Deposit amount must be between ${formatUGX(FUNDING_CONSTANTS.minDeposit)} and ${formatUGX(100_000_000)}.`,
         });
         return;
       }
-      const cleanedPhone = payerPhone.replace(/[\s()-]+/g, '');
       if (
         provider !== 'Card / Bank' &&
         !/^(\+?256|0)?7\d{8}$|^\+?\d{10,13}$/.test(cleanedPhone)
@@ -168,20 +227,53 @@ export function TransactionModal({
       if (!res.ok || !res.data) {
         setStatus({
           kind: 'error',
-          text: res.error || 'Could not initiate OBPay deposit.',
+          text: res.error || 'Could not initiate deposit payment.',
         });
         return;
       }
-      setPaymentLink(res.data);
+
+      if (res.data.mode === 'live') {
+        setLiveGatewaySession({
+          txRef: res.data.txRef,
+          amount: res.data.amount,
+          provider: res.data.provider,
+          phone: cleanedPhone,
+          checkoutUrl: res.data.checkoutUrl,
+          promptSent: res.data.promptSent,
+          message: res.data.message,
+        });
+        setStatus({
+          kind: 'success',
+          text:
+            res.data.message ||
+            `OBPay request created (${res.data.txRef}). Approve the prompt on your phone, then confirm below.`,
+        });
+        return;
+      }
+
+      setSubmittedRequest({
+        kind: 'deposit',
+        amount: parsedAmount,
+        channel: provider,
+        phone: cleanedPhone,
+        txRef: res.data.txRef,
+        checkoutUrl: res.data.checkoutUrl,
+        mode: res.data.mode,
+      });
       setStatus({
         kind: 'success',
         text:
           res.data.message ||
-          (res.data.mode === 'live'
-            ? `Deposit request sent to ${cleanedPhone || provider}. Approve the Mobile Money PIN prompt on your phone, then confirm below.`
-            : `Deposit request ready for ${cleanedPhone || provider}. Tap Confirm & Credit below to complete.`),
+          `Deposit submitted with number ${cleanedPhone}. Waiting for Admin verification.`,
       });
     } else {
+      if (!boundWithdrawAccount) {
+        setStatus({
+          kind: 'error',
+          text: 'Bind your Mobile Money withdrawal account before requesting a withdrawal.',
+        });
+        return;
+      }
       if (withdrawFrozen) {
         setStatus({
           kind: 'error',
@@ -192,43 +284,27 @@ export function TransactionModal({
       if (!hasPurchasedPlan) {
         setStatus({
           kind: 'error',
-          text: 'Activate at least one mattress plan to unlock automatic 24/7 withdrawals.',
+          text: 'Activate at least one mattress plan to unlock withdrawals.',
         });
         return;
       }
-      const cleanedPhone = payerPhone.replace(/[\s()-]+/g, '');
-      if (!/^(\+?256|0)?7\d{8}$|^\+?\d{10,13}$/.test(cleanedPhone)) {
-        setStatus({
-          kind: 'error',
-          text: `Enter a valid ${withdrawProvider} phone number (e.g., 0772000111 or +256772000111).`,
-        });
-        return;
-      }
+
       setIsSubmitting(true);
-      const res = await onWithdraw(parsedAmount, withdrawProvider, cleanedPhone);
+      const res = await onWithdraw(parsedAmount);
       setIsSubmitting(false);
+      if (res.ok) {
+        setSubmittedRequest({
+          kind: 'withdraw',
+          amount: parsedAmount,
+          channel: boundWithdrawAccount.provider,
+          accountName: boundWithdrawAccount.accountName,
+          phone: boundWithdrawAccount.phone,
+        });
+      }
       setStatus({
         kind: res.ok ? 'success' : 'error',
         text: res.message,
       });
-    }
-  };
-
-  const handleVerifyClick = async () => {
-    if (!paymentLink) return;
-    setIsSubmitting(true);
-    const res = await onVerifyPayment(
-      paymentLink.txRef,
-      undefined,
-      payerPhone.trim()
-    );
-    setIsSubmitting(false);
-    setStatus({
-      kind: res.ok ? 'success' : 'error',
-      text: res.message,
-    });
-    if (res.ok) {
-      setPaymentLink(null);
     }
   };
 
@@ -245,7 +321,7 @@ export function TransactionModal({
         <div className="flex items-center justify-between border-b border-slate-100 pb-4">
           <div>
             <h2 className="text-xl font-extrabold text-slate-900">
-              {activeMode === 'deposit' ? 'Instant Deposit' : 'Withdraw Funds'}
+              {activeMode === 'deposit' ? 'Submit Deposit for Verification' : 'Request Withdrawal'}
             </h2>
             <p className="font-mono text-sm font-bold text-slate-600 tabular-nums">
               Available Balance: {formatUGX(balance)}
@@ -268,7 +344,8 @@ export function TransactionModal({
             onClick={() => {
               setActiveMode('deposit');
               setAmountInput('20000');
-              setPaymentLink(null);
+              setLiveGatewaySession(null);
+              setSubmittedRequest(null);
               setStatus(null);
             }}
             className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg text-sm font-extrabold transition-colors cursor-pointer ${
@@ -285,7 +362,8 @@ export function TransactionModal({
             onClick={() => {
               setActiveMode('withdraw');
               setAmountInput('5000');
-              setPaymentLink(null);
+              setLiveGatewaySession(null);
+              setSubmittedRequest(null);
               setStatus(null);
             }}
             className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg text-sm font-extrabold transition-colors cursor-pointer ${
@@ -299,46 +377,154 @@ export function TransactionModal({
           </button>
         </div>
 
-        {/* Active Gateway Banner */}
-        {activeMode === 'deposit' && (
-          <div className="mt-4 flex items-center justify-between gap-2 rounded-xl border border-sky-100 bg-sky-50 px-3.5 py-2.5 text-sm">
-            <span className="inline-flex items-center gap-1.5 font-extrabold text-sky-900">
-              <ShieldCheck className="h-4 w-4 text-sky-600" aria-hidden="true" />
-              {gatewayConfigured ? 'OBPay Uganda Live (UGX)' : 'OBPay Uganda (UGX)'}
-            </span>
-            <span className="font-mono text-xs font-extrabold text-sky-700">
-              MTN · Airtel · Card
-            </span>
-          </div>
-        )}
+        {/* Admin Verification Notice */}
+        <div className="mt-4 flex items-center justify-between gap-2 rounded-xl border border-sky-100 bg-sky-50 px-3.5 py-2.5 text-xs">
+          <span className="inline-flex items-center gap-1.5 font-extrabold text-sky-900">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-sky-600" aria-hidden="true" />
+            {gatewayConfigured
+              ? 'OBPay Uganda · Deposits & Withdrawals Verified by Admin'
+              : 'Deposits & Withdrawals Verified by Admin'}
+          </span>
+          <span className="font-mono text-xs font-extrabold text-sky-700">UGX</span>
+        </div>
 
-        <form onSubmit={handleSubmit} className="mt-4 space-y-4">
-          {activeMode === 'deposit' ? (
-            <div className="grid grid-cols-3 gap-2">
-              {(['MTN MoMo', 'Airtel Money', 'Card / Bank'] as const).map((net) => (
-                <button
-                  key={net}
-                  type="button"
-                  onClick={() => setProvider(net)}
-                  className={`min-h-[44px] rounded-xl border px-2 text-xs font-semibold transition-colors cursor-pointer ${
-                    provider === net
-                      ? 'border-sky-600 bg-sky-50 text-sky-900'
-                      : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
-                  }`}
-                >
-                  {net}
-                </button>
-              ))}
+        {liveGatewaySession ? (
+          <form onSubmit={handleConfirmLiveGateway} className="mt-4 space-y-4">
+            <div className="space-y-2 rounded-2xl border border-sky-200 bg-sky-50/80 p-4">
+              <div className="flex items-center justify-between gap-2 text-sm">
+                <span className="inline-flex items-center gap-1.5 font-extrabold text-sky-950">
+                  <Smartphone className="h-4 w-4 text-sky-700" aria-hidden="true" />
+                  {liveGatewaySession.promptSent
+                    ? 'MoMo PIN Prompt Sent'
+                    : 'OBPay Payment Initiated'}
+                </span>
+                <span className="font-mono text-base font-extrabold text-slate-900 tabular-nums">
+                  {formatUGX(liveGatewaySession.amount)}
+                </span>
+              </div>
+              <p className="font-mono text-xs font-bold text-slate-700">
+                Ref: {liveGatewaySession.txRef} · {liveGatewaySession.provider} ({liveGatewaySession.phone})
+              </p>
+              <p className="text-xs font-bold text-slate-600">
+                Approve the payment on your phone or OBPay checkout, then confirm below to route your deposit to Admin for final verification.
+              </p>
             </div>
-          ) : (
+
+            {liveGatewaySession.checkoutUrl.startsWith('https://') &&
+              !liveGatewaySession.checkoutUrl.startsWith(window.location.origin) && (
+                <a
+                  href={liveGatewaySession.checkoutUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-1.5 rounded-xl border border-sky-200 bg-white px-4 text-sm font-extrabold text-sky-700 hover:bg-sky-50"
+                >
+                  Open OBPay Checkout
+                  <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                </a>
+              )}
+
+            {status && (
+              <p
+                className={`rounded-xl px-3.5 py-2.5 text-xs font-bold ${
+                  status.kind === 'success'
+                    ? 'bg-emerald-50 text-emerald-800'
+                    : 'bg-rose-50 text-rose-700'
+                }`}
+              >
+                {status.text}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 text-base font-extrabold text-white shadow-sm hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
+            >
+              {isSubmitting ? 'Checking OBPay...' : 'Verify Payment & Submit to Admin'}
+            </button>
+          </form>
+        ) : submittedRequest ? (
+          <div className="mt-4 space-y-3.5 rounded-2xl border border-amber-300 bg-amber-50/80 p-4">
+            <div className="flex items-center justify-between gap-2 text-sm">
+              <span className="inline-flex items-center gap-1.5 font-extrabold text-amber-950">
+                <Clock className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                Pending Admin Verification
+              </span>
+              <span className="font-mono text-base font-extrabold text-slate-900 tabular-nums">
+                {formatUGX(submittedRequest.amount)}
+              </span>
+            </div>
+
+            <div className="space-y-1.5 rounded-xl border border-amber-200 bg-white p-3.5 text-sm">
+              <p className="font-extrabold text-slate-900">
+                {submittedRequest.kind === 'deposit' ? 'Deposit Submitted' : 'Withdrawal Submitted'} ·{' '}
+                {submittedRequest.channel}
+              </p>
+              {submittedRequest.accountName && (
+                <p className="text-xs font-extrabold text-slate-800">
+                  Bound Account Name: {submittedRequest.accountName}
+                </p>
+              )}
+              <p className="font-mono text-xs font-bold text-slate-700">
+                {submittedRequest.kind === 'deposit'
+                  ? `Phone Number: ${submittedRequest.phone}`
+                  : `Bound Payout Number: ${submittedRequest.phone}`}
+              </p>
+              {submittedRequest.kind === 'deposit' && submittedRequest.txRef && (
+                <p className="font-mono text-xs font-bold text-slate-700">
+                  Reference: {submittedRequest.txRef}
+                </p>
+              )}
+              <p className="pt-1 text-xs font-bold text-slate-600">
+                {submittedRequest.kind === 'deposit'
+                  ? 'Admin is reviewing your deposit number and amount. Your wallet balance will update once verified.'
+                  : 'Admin is verifying your bound Mobile Money payout. Withdrawals take 5 mins – 2 hrs and turn green (Successful Withdraw) once approved.'}
+              </p>
+            </div>
+
+            {submittedRequest.mode === 'live' &&
+              submittedRequest.checkoutUrl &&
+              submittedRequest.checkoutUrl.startsWith('https://') &&
+              !submittedRequest.checkoutUrl.startsWith(window.location.origin) && (
+                <a
+                  href={submittedRequest.checkoutUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-4 text-sm font-extrabold text-white hover:bg-sky-700"
+                >
+                  Open OBPay Checkout
+                  <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                </a>
+              )}
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex min-h-[46px] w-full items-center justify-center rounded-xl bg-slate-900 px-4 text-sm font-extrabold text-white hover:bg-slate-800 cursor-pointer"
+            >
+              Done
+            </button>
+          </div>
+        ) : activeMode === 'withdraw' && !boundWithdrawAccount ? (
+          <form onSubmit={handleBindAccount} className="mt-4 space-y-4">
+            <div className="rounded-2xl border border-amber-200 bg-amber-50/80 p-3.5">
+              <p className="inline-flex items-center gap-1.5 text-sm font-extrabold text-amber-950">
+                <Link2 className="h-4 w-4 text-amber-700" aria-hidden="true" />
+                Bind Your Withdraw Account Required
+              </p>
+              <p className="mt-1 text-xs font-bold text-amber-900">
+                Link your Mobile Money account once before withdrawing. All payouts are sent strictly to your bound account.
+              </p>
+            </div>
+
             <div className="grid grid-cols-2 gap-3">
               {(['MTN MoMo', 'Airtel Money'] as const).map((net) => (
                 <button
                   key={net}
                   type="button"
-                  onClick={() => setWithdrawProvider(net)}
-                  className={`min-h-[44px] rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
-                    withdrawProvider === net
+                  onClick={() => setBindProvider(net)}
+                  className={`min-h-[44px] rounded-xl border text-xs font-extrabold transition-colors cursor-pointer ${
+                    bindProvider === net
                       ? 'border-sky-600 bg-sky-50 text-sky-900'
                       : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
                   }`}
@@ -347,48 +533,31 @@ export function TransactionModal({
                 </button>
               ))}
             </div>
-          )}
 
-          <div>
-            <label htmlFor="tx-amount" className="block text-sm font-extrabold text-slate-800">
-              {activeMode === 'deposit'
-                ? 'Amount (Minimum 10,000 UGX)'
-                : 'Amount (Minimum 5,000 UGX · 16% Fee · 24hr Automatic)'}
-            </label>
-            <input
-              id="tx-amount"
-              type="text"
-              inputMode="numeric"
-              value={amountInput}
-              onChange={(e) => setAmountInput(e.target.value)}
-              className="mt-1.5 min-h-[50px] w-full rounded-xl border border-slate-300 px-3.5 font-mono text-lg font-extrabold text-slate-900 tabular-nums focus:border-sky-600 focus:outline-none"
-            />
-            <div className="mt-2.5 flex flex-wrap gap-2">
-              {(activeMode === 'deposit'
-                ? [10000, 20000, 40000, 100000, 150000, 200000, 500000]
-                : [5000, 20000, 50000, 100000]
-              ).map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => setAmountInput(String(preset))}
-                  className="min-h-[38px] rounded-lg border border-slate-200 bg-slate-50 px-3 font-mono text-sm font-extrabold text-slate-800 hover:border-sky-600 hover:text-sky-700 tabular-nums cursor-pointer"
-                >
-                  {preset.toLocaleString('en-US')}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {(activeMode === 'withdraw' || provider !== 'Card / Bank') && (
             <div>
-              <label
-                htmlFor="deposit-momo-phone"
-                className="block text-xs font-medium text-slate-700"
-              >
-                {activeMode === 'deposit'
-                  ? `${provider} Phone Number`
-                  : `${withdrawProvider} Automatic Payout Number`}
+              <label htmlFor="bind-account-name" className="block text-sm font-extrabold text-slate-800">
+                Registered MoMo Account Name
+              </label>
+              <div className="relative mt-1.5">
+                <UserRound
+                  className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                  aria-hidden="true"
+                />
+                <input
+                  id="bind-account-name"
+                  type="text"
+                  value={bindAccountName}
+                  onChange={(e) => setBindAccountName(e.target.value)}
+                  required
+                  placeholder="Full name on Mobile Money"
+                  className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-white pr-3.5 pl-10 text-sm font-bold text-slate-900 focus:border-sky-600 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="bind-momo-phone" className="block text-sm font-extrabold text-slate-800">
+                {bindProvider} Withdrawal Number
               </label>
               <div className="relative mt-1.5">
                 <Smartphone
@@ -396,160 +565,230 @@ export function TransactionModal({
                   aria-hidden="true"
                 />
                 <input
-                  id="deposit-momo-phone"
+                  id="bind-momo-phone"
                   type="tel"
-                  value={payerPhone}
-                  onChange={(e) => setPayerPhone(e.target.value)}
-                  disabled={activeMode === 'deposit' && Boolean(paymentLink)}
+                  value={bindPhone}
+                  onChange={(e) => setBindPhone(e.target.value)}
+                  required
                   placeholder="07XXXXXXXX or +2567XXXXXXXX"
-                  className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-white pr-3.5 pl-10 font-mono text-sm font-semibold text-slate-900 focus:border-sky-600 focus:outline-none disabled:bg-slate-50 disabled:text-slate-500"
+                  className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-white pr-3.5 pl-10 font-mono text-sm font-bold text-slate-900 focus:border-sky-600 focus:outline-none"
                 />
               </div>
             </div>
-          )}
 
-          {activeMode === 'withdraw' && (
-            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
-              <div className="flex items-center justify-between text-slate-600">
-                <span>Account Withdraw Status</span>
-                <span
-                  className={`font-semibold ${
-                    withdrawFrozen ? 'text-rose-700' : 'text-emerald-700'
-                  }`}
-                >
-                  {withdrawFrozen ? 'Frozen by Admin' : 'Active'}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-slate-600">
-                <span>Mattress Plan Eligibility</span>
-                <span
-                  className={`font-semibold ${
-                    hasPurchasedPlan ? 'text-emerald-700' : 'text-rose-700'
-                  }`}
-                >
-                  {hasPurchasedPlan ? 'Active Mattress Verified' : 'Mattress Plan Required'}
-                </span>
-              </div>
-              <div className="flex justify-between text-slate-600">
-                <span>Withdrawal Schedule</span>
-                <span className="font-semibold text-emerald-700">
-                  24 Hours · Automatic Payout
-                </span>
-              </div>
-              <div className="flex justify-between text-slate-600">
-                <span>Withdrawal Fee (16%)</span>
-                <span className="font-mono tabular-nums">− {formatUGX(withdrawFee)}</span>
-              </div>
-              <div className="flex justify-between border-t border-slate-200 pt-1.5 font-bold text-slate-900">
-                <span>Net Automatic Payout</span>
-                <span className="font-mono text-emerald-700 tabular-nums">
-                  {formatUGX(netWithdraw)}
-                </span>
-              </div>
-              {withdrawFrozen && (
-                <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
-                  Withdrawals are frozen on this account. Contact Crest Foam administration to restore payouts.
-                </p>
-              )}
-              {!hasPurchasedPlan && (
-                <div className="flex items-center justify-between gap-3 border-t border-slate-200 pt-2.5 text-rose-800">
-                  <span>Purchase at least one mattress plan to unlock 24hr automatic withdrawals.</span>
-                  <button
-                    type="button"
-                    onClick={onExplorePlans}
-                    className="rounded-lg bg-sky-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-sky-700 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    Buy Plan
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
+            {status && (
+              <p
+                className={`rounded-xl px-3.5 py-2.5 text-xs font-bold ${
+                  status.kind === 'success'
+                    ? 'bg-emerald-50 text-emerald-800'
+                    : 'bg-rose-50 text-rose-700'
+                }`}
+              >
+                {status.text}
+              </p>
+            )}
 
-          {status && (
-            <p
-              className={`rounded-xl px-3.5 py-2.5 text-xs font-medium ${
-                status.kind === 'success'
-                  ? 'bg-emerald-50 text-emerald-800'
-                  : 'bg-rose-50 text-rose-700'
-              }`}
-            >
-              {status.text}
-            </p>
-          )}
-
-          {!paymentLink && (
             <button
               type="submit"
-              disabled={isSubmitting || (activeMode === 'withdraw' && (withdrawFrozen || !hasPurchasedPlan))}
+              disabled={isBinding}
+              className="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 text-base font-extrabold text-white shadow-sm hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
+            >
+              <Lock className="h-4 w-4" aria-hidden="true" />
+              {isBinding ? 'Binding Account...' : 'Bind Withdraw Account'}
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+            {activeMode === 'deposit' ? (
+              <div className="grid grid-cols-3 gap-2">
+                {(['MTN MoMo', 'Airtel Money', 'Card / Bank'] as const).map((net) => (
+                  <button
+                    key={net}
+                    type="button"
+                    onClick={() => setProvider(net)}
+                    className={`min-h-[44px] rounded-xl border px-2 text-xs font-extrabold transition-colors cursor-pointer ${
+                      provider === net
+                        ? 'border-sky-600 bg-sky-50 text-sky-900'
+                        : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                    }`}
+                  >
+                    {net}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              boundWithdrawAccount && (
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-950">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                      Bound Withdraw Account
+                    </span>
+                    <span className="rounded-md bg-emerald-600 px-2 py-0.5 text-[11px] font-extrabold text-white">
+                      {boundWithdrawAccount.provider}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-sm font-extrabold text-slate-900">
+                    {boundWithdrawAccount.accountName}
+                  </p>
+                  <p className="mt-0.5 font-mono text-xs font-bold text-slate-700">
+                    Payout Number: {boundWithdrawAccount.phone}
+                  </p>
+                </div>
+              )
+            )}
+
+            <div>
+              <label htmlFor="tx-amount" className="block text-sm font-extrabold text-slate-800">
+                {activeMode === 'deposit'
+                  ? 'Amount (Minimum 10,000 UGX)'
+                  : 'Amount (Min 5,000 UGX · 16% Fee · 5 mins – 2 hrs)'}
+              </label>
+              <input
+                id="tx-amount"
+                type="text"
+                inputMode="numeric"
+                value={amountInput}
+                onChange={(e) => setAmountInput(e.target.value)}
+                className="mt-1.5 min-h-[50px] w-full rounded-xl border border-slate-300 px-3.5 font-mono text-lg font-extrabold text-slate-900 tabular-nums focus:border-sky-600 focus:outline-none"
+              />
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                {(activeMode === 'deposit'
+                  ? [10000, 20000, 40000, 100000, 150000, 200000, 500000]
+                  : [5000, 20000, 50000, 100000]
+                ).map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setAmountInput(String(preset))}
+                    className="min-h-[38px] rounded-lg border border-slate-200 bg-slate-50 px-3 font-mono text-sm font-extrabold text-slate-800 hover:border-sky-600 hover:text-sky-700 tabular-nums cursor-pointer"
+                  >
+                    {preset.toLocaleString('en-US')}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {activeMode === 'deposit' && (
+              <div>
+                <label
+                  htmlFor="deposit-momo-phone"
+                  className="block text-sm font-extrabold text-slate-800"
+                >
+                  {provider} Phone / Account Number
+                </label>
+                <div className="relative mt-1.5">
+                  <Smartphone
+                    className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="deposit-momo-phone"
+                    type="tel"
+                    value={payerPhone}
+                    onChange={(e) => setPayerPhone(e.target.value)}
+                    placeholder="07XXXXXXXX or +2567XXXXXXXX"
+                    className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-white pr-3.5 pl-10 font-mono text-sm font-bold text-slate-900 focus:border-sky-600 focus:outline-none"
+                  />
+                </div>
+                <p className="mt-1 text-xs font-bold text-slate-600">
+                  {gatewayConfigured
+                    ? 'Enter your Mobile Money number to receive the OBPay prompt and route your deposit to Admin.'
+                    : 'Enter your Mobile Money number to submit this deposit for Admin verification.'}
+                </p>
+              </div>
+            )}
+
+            {activeMode === 'withdraw' && (
+              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
+                <div className="flex items-center justify-between text-slate-700">
+                  <span className="font-bold">Account Withdraw Status</span>
+                  <span
+                    className={`font-extrabold ${
+                      withdrawFrozen ? 'text-rose-700' : 'text-emerald-700'
+                    }`}
+                  >
+                    {withdrawFrozen ? 'Frozen by Admin' : 'Active'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-slate-700">
+                  <span className="font-bold">Mattress Plan Eligibility</span>
+                  <span
+                    className={`font-extrabold ${
+                      hasPurchasedPlan ? 'text-emerald-700' : 'text-rose-700'
+                    }`}
+                  >
+                    {hasPurchasedPlan ? 'Active Mattress Verified' : 'Mattress Plan Required'}
+                  </span>
+                </div>
+                <div className="flex justify-between text-slate-700">
+                  <span className="font-bold">Processing Time</span>
+                  <span className="font-extrabold text-sky-800">5 mins – 2 hrs</span>
+                </div>
+                <div className="flex justify-between text-slate-700">
+                  <span className="font-bold">Withdrawal Fee (16%)</span>
+                  <span className="font-mono font-bold tabular-nums">− {formatUGX(withdrawFee)}</span>
+                </div>
+                <div className="flex justify-between border-t border-slate-200 pt-1.5 font-extrabold text-slate-900">
+                  <span>Net Payout</span>
+                  <span className="font-mono text-emerald-700 tabular-nums">
+                    {formatUGX(netWithdraw)}
+                  </span>
+                </div>
+                {withdrawFrozen && (
+                  <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800">
+                    Withdrawals are frozen on this account. Contact Crest Foam administration.
+                  </p>
+                )}
+                {!hasPurchasedPlan && (
+                  <div className="flex items-center justify-between gap-3 border-t border-slate-200 pt-2.5 text-rose-800">
+                    <span className="font-bold">
+                      Purchase at least one mattress plan to unlock withdrawals.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onExplorePlans}
+                      className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-sky-700 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Buy Plan
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {status && (
+              <p
+                className={`rounded-xl px-3.5 py-2.5 text-xs font-bold ${
+                  status.kind === 'success'
+                    ? 'bg-emerald-50 text-emerald-800'
+                    : 'bg-rose-50 text-rose-700'
+                }`}
+              >
+                {status.text}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={
+                isSubmitting || (activeMode === 'withdraw' && (withdrawFrozen || !hasPurchasedPlan))
+              }
               className="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 text-base font-extrabold text-white shadow-sm hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
             >
               {isSubmitting
-                ? 'Processing...'
+                ? 'Submitting...'
                 : activeMode === 'deposit'
-                ? `Submit ${provider} Deposit`
+                ? gatewayConfigured
+                  ? `Pay via OBPay (${provider})`
+                  : 'Submit Deposit for Verification'
                 : withdrawFrozen
                 ? 'Withdrawals Frozen'
                 : !hasPurchasedPlan
                 ? 'Buy a Mattress Plan to Withdraw'
-                : `Withdraw Automatically to ${withdrawProvider}`}
+                : `Submit ${boundWithdrawAccount?.provider ?? 'Withdraw'} for Verification`}
             </button>
-          )}
-        </form>
-
-        {/* Direct Deposit Confirmation Panel (No link copy or transaction ID input needed) */}
-        {activeMode === 'deposit' && paymentLink && (
-          <div className="mt-4 space-y-3.5 rounded-2xl border border-sky-200 bg-sky-50/70 p-4">
-            <div className="flex items-center justify-between text-sm">
-              <span className="font-extrabold text-slate-900">
-                {paymentLink.promptSent ? 'Mobile Money PIN Prompt Sent' : 'Deposit Request Ready'}
-              </span>
-              <span className="font-mono text-base font-extrabold text-sky-800 tabular-nums">
-                {formatUGX(paymentLink.amount)}
-              </span>
-            </div>
-
-            <div className="rounded-xl border border-sky-200 bg-white p-3.5 text-sm text-slate-700">
-              <p className="font-extrabold text-slate-900">{paymentLink.provider}</p>
-              {paymentLink.provider !== 'Card / Bank' && (
-                <p className="mt-1 font-mono font-bold text-slate-700">Phone: {payerPhone}</p>
-              )}
-              <p className="mt-1 text-xs font-bold text-slate-600">
-                {paymentLink.mode === 'live'
-                  ? 'Approve the Mobile Money PIN prompt on your phone — your wallet updates automatically without entering any transaction ID.'
-                  : 'Tap Confirm & Credit below to reflect this deposit in your account immediately.'}
-              </p>
-            </div>
-
-            <div className="space-y-2.5">
-              {paymentLink.mode === 'live' &&
-                paymentLink.checkoutUrl.startsWith('https://') &&
-                !paymentLink.checkoutUrl.startsWith(window.location.origin) && (
-                  <a
-                    href={paymentLink.checkoutUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex min-h-[46px] w-full items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-4 text-sm font-extrabold text-white hover:bg-sky-700"
-                  >
-                    Open OBPay Checkout
-                    <ExternalLink className="h-4 w-4" aria-hidden="true" />
-                  </a>
-                )}
-
-              <button
-                type="button"
-                disabled={isSubmitting}
-                onClick={handleVerifyClick}
-                className="inline-flex min-h-[48px] w-full items-center justify-center rounded-xl bg-emerald-600 px-4 text-sm font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
-              >
-                {isSubmitting
-                  ? 'Checking Payment...'
-                  : isAutoChecking
-                  ? `Waiting for PIN Approval · Refresh ${formatUGX(paymentLink.amount)}`
-                  : `Confirm & Credit ${formatUGX(paymentLink.amount)}`}
-              </button>
-            </div>
-          </div>
+          </form>
         )}
       </div>
     </div>

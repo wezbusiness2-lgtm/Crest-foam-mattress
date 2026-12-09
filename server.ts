@@ -21,10 +21,22 @@ interface ServerInvestment {
 
 interface ServerTransaction {
   id: string;
-  type: 'bonus' | 'checkin' | 'deposit' | 'invest' | 'yield' | 'withdraw';
+  type: 'bonus' | 'referral' | 'checkin' | 'deposit' | 'invest' | 'yield' | 'withdraw';
   label: string;
   amount: number;
   timestamp: string;
+  channel?: string;
+  status?: string;
+  verificationState?: 'pending' | 'verified' | 'rejected';
+  txRef?: string;
+  netAmount?: number;
+  payoutPhone?: string;
+  investmentId?: string;
+  referralId?: string;
+  gatewayConfirmed?: boolean;
+  verifiedAt?: string;
+  submittedTxId?: string;
+  submittedPhone?: string;
 }
 
 interface ServerReferral {
@@ -36,6 +48,13 @@ interface ServerReferral {
   date: string;
   referredAccountId?: string;
   isActive?: boolean;
+}
+
+export interface BoundWithdrawAccount {
+  provider: 'MTN MoMo' | 'Airtel Money';
+  accountName: string;
+  phone: string;
+  boundAt: string;
 }
 
 interface InvestorAccount {
@@ -52,8 +71,10 @@ interface InvestorAccount {
   referralEarnings: number;
   checkedInToday: boolean;
   withdrawFrozen: boolean;
+  boundWithdrawAccount?: BoundWithdrawAccount | null;
   referredByAccountId?: string;
   createdAt: string;
+  registeredAtMs?: number;
   activeInvestments: ServerInvestment[];
   referrals: ServerReferral[];
   transactions: ServerTransaction[];
@@ -95,6 +116,55 @@ const OBPAY_BASE_URL = resolveObPayBaseUrl(process.env.OBPAY_BASE_URL);
 const accountsById = new Map<string, InvestorAccount>();
 const accountIdByPhone = new Map<string, string>();
 const pendingPayments = new Map<string, PendingPayment>();
+
+const STORE_FILE_PATH =
+  process.env.CREST_STORE_PATH?.trim() ||
+  (process.env.VERCEL === '1'
+    ? '/tmp/crest-foam-store.json'
+    : path.resolve(import.meta.dirname, '.crest-data', 'store.json'));
+
+function saveStore(): void {
+  try {
+    const dir = path.dirname(STORE_FILE_PATH);
+    fs.mkdirSync(dir, { recursive: true });
+    const payload = {
+      accounts: [...accountsById.values()],
+      pendingPayments: [...pendingPayments.values()],
+    };
+    const tmpPath = `${STORE_FILE_PATH}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload), 'utf8');
+    fs.renameSync(tmpPath, STORE_FILE_PATH);
+  } catch {
+    // Ignore persistence failure on read-only filesystems
+  }
+}
+
+function loadStore(): void {
+  try {
+    if (!fs.existsSync(STORE_FILE_PATH)) return;
+    const raw = fs.readFileSync(STORE_FILE_PATH, 'utf8');
+    if (!raw.trim()) return;
+    const parsed = JSON.parse(raw) as {
+      accounts?: InvestorAccount[];
+      pendingPayments?: PendingPayment[];
+    };
+    if (Array.isArray(parsed.accounts)) {
+      for (const acct of parsed.accounts) {
+        if (!acct || typeof acct.id !== 'string' || typeof acct.phone !== 'string') continue;
+        accountsById.set(acct.id, acct);
+        accountIdByPhone.set(normalizePhoneKey(acct.phone), acct.id);
+      }
+    }
+    if (Array.isArray(parsed.pendingPayments)) {
+      for (const payment of parsed.pendingPayments) {
+        if (!payment || typeof payment.txRef !== 'string') continue;
+        pendingPayments.set(payment.txRef, payment);
+      }
+    }
+  } catch {
+    // Ignore corrupted store and allow clean seed
+  }
+}
 
 function nowLabel(): string {
   return new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
@@ -184,6 +254,7 @@ function serializeAccount(account: InvestorAccount) {
     referralEarnings: account.referralEarnings,
     checkedInToday: account.checkedInToday,
     withdrawFrozen: account.withdrawFrozen,
+    boundWithdrawAccount: account.boundWithdrawAccount ?? null,
     activeInvestments: account.activeInvestments,
     referrals: account.referrals,
     transactions: account.transactions,
@@ -232,6 +303,7 @@ function seedDefaultAccount(): InvestorAccount {
     checkedInToday: false,
     withdrawFrozen: false,
     createdAt: 'Today · Seeded',
+    registeredAtMs: 0,
     activeInvestments: [],
     referrals: [],
     transactions: [
@@ -241,6 +313,8 @@ function seedDefaultAccount(): InvestorAccount {
         label: 'Welcome Bonus',
         amount: FUNDING_CONSTANTS.registrationBonus,
         timestamp: 'Today · Active Account',
+        status: 'Verified by Admin',
+        verificationState: 'verified',
       },
     ],
   };
@@ -282,8 +356,10 @@ function seedAdminAccount(): InvestorAccount {
   return account;
 }
 
+loadStore();
 seedDefaultAccount();
 seedAdminAccount();
+saveStore();
 
 function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
   const authHeader = req.headers.authorization;
@@ -310,6 +386,17 @@ function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFuncti
   next();
 }
 
+function requireInvestor(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  const account = req.accountId ? accountsById.get(req.accountId) : undefined;
+  if (!account || account.role === 'admin') {
+    res.status(403).json({
+      error: 'Admin accounts are restricted to the Admin Console only.',
+    });
+    return;
+  }
+  next();
+}
+
 function getSafeRedirectBase(req: Request): string {
   const configured = process.env.APP_URL;
   if (configured && configured.startsWith('https://') && !configured.includes('MY_APP_URL')) {
@@ -321,23 +408,42 @@ function getSafeRedirectBase(req: Request): string {
   return `${proto}://${safeHost}`;
 }
 
-function settlePendingPayment(pending: PendingPayment, referenceNote: string): InvestorAccount | null {
-  if (pending.status !== 'pending') {
-    return accountsById.get(pending.accountId) ?? null;
-  }
+function markPendingDepositGatewayReceived(
+  pending: PendingPayment,
+  referenceNote: string,
+  submittedTxId?: string,
+  submittedPhone?: string
+): InvestorAccount | null {
   const account = accountsById.get(pending.accountId);
   if (!account) return null;
 
-  pending.status = 'settled';
-  account.balance += pending.amount;
-  account.depositBalance += pending.amount;
-  account.transactions.unshift({
-    id: `tx-${Date.now()}`,
-    type: 'deposit',
-    label: `Gateway Deposit via ${pending.provider} (${referenceNote})`,
-    amount: pending.amount,
-    timestamp: `Today · ${nowLabel()}`,
-  });
+  const existingTx = account.transactions.find((t) => t.txRef === pending.txRef);
+  if (existingTx) {
+    existingTx.gatewayConfirmed = true;
+    if (submittedTxId) existingTx.submittedTxId = submittedTxId;
+    if (submittedPhone) existingTx.submittedPhone = submittedPhone;
+    const phonePart = existingTx.submittedPhone || pending.provider;
+    const refPart = existingTx.submittedTxId || pending.txRef;
+    existingTx.label = `Deposit via ${pending.provider} · No: ${phonePart} · Ref: ${refPart}`;
+    if (existingTx.verificationState === 'pending') {
+      existingTx.status = 'Pending Admin Verification';
+    }
+  } else {
+    account.transactions.unshift({
+      id: `tx-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      type: 'deposit',
+      label: `Deposit via ${pending.provider} · No: ${submittedPhone || account.phone} · Ref: ${submittedTxId || pending.txRef}`,
+      amount: pending.amount,
+      timestamp: `Today · ${nowLabel()}`,
+      channel: pending.provider,
+      status: 'Pending Admin Verification',
+      verificationState: 'pending',
+      txRef: pending.txRef,
+      gatewayConfirmed: true,
+      submittedTxId: submittedTxId || undefined,
+      submittedPhone: submittedPhone || account.phone,
+    });
+  }
   return account;
 }
 
@@ -349,7 +455,7 @@ async function verifyObPayTransaction(
   if (!apiKey) {
     return { verified: false, reason: 'OBPay API key is not configured.' };
   }
-  if (!/^[a-zA-Z0-9_-]{4,64}$/.test(reference)) {
+  if (!/^[a-zA-Z0-9._:/-]{4,80}$/.test(reference)) {
     return { verified: false, reason: 'Invalid OBPay transaction reference.' };
   }
 
@@ -362,6 +468,7 @@ async function verifyObPayTransaction(
           Authorization: `Bearer ${apiKey}`,
           'Content-Type': 'application/json',
         },
+        signal: AbortSignal.timeout(15000),
       }
     );
 
@@ -427,6 +534,17 @@ export async function createApiApp() {
       },
     })
   );
+
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    if (req.method === 'POST' || req.method === 'PATCH' || req.method === 'PUT' || req.method === 'DELETE') {
+      res.on('finish', () => {
+        if (res.statusCode >= 200 && res.statusCode < 400) {
+          saveStore();
+        }
+      });
+    }
+    next();
+  });
 
   // Bootstrap or sign into investor session
   app.post('/api/auth/session', (req: Request, res: Response) => {
@@ -505,6 +623,7 @@ export async function createApiApp() {
       withdrawFrozen: false,
       referredByAccountId: referrer?.id,
       createdAt: `Today · ${nowLabel()}`,
+      registeredAtMs: Date.now(),
       activeInvestments: [],
       referrals: [],
       transactions: [
@@ -564,7 +683,63 @@ export async function createApiApp() {
     res.json({ account: serializeAccount(account) });
   });
 
-  app.post('/api/account/checkin', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  app.post('/api/account/bind-withdraw', requireAuth, requireInvestor, (req: AuthenticatedRequest, res: Response) => {
+    const account = accountsById.get(req.accountId!);
+    if (!account) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+
+    const hasPendingWithdraw = account.transactions.some(
+      (tx) => tx.type === 'withdraw' && tx.verificationState === 'pending'
+    );
+    if (hasPendingWithdraw) {
+      res.status(409).json({
+        error:
+          'You have a pending withdrawal awaiting Admin verification. Wait until it is processed before changing your bound account.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      provider?: string;
+      accountName?: string;
+      phone?: string;
+    };
+    if (body.provider !== 'MTN MoMo' && body.provider !== 'Airtel Money') {
+      res.status(400).json({ error: 'Select a valid withdrawal network (MTN MoMo or Airtel Money).' });
+      return;
+    }
+    const accountName = typeof body.accountName === 'string' ? body.accountName.trim() : '';
+    if (accountName.length < 2 || accountName.length > 80) {
+      res.status(400).json({
+        error: 'Enter the registered Mobile Money account name (2–80 characters).',
+      });
+      return;
+    }
+    const rawPhone = typeof body.phone === 'string' ? body.phone.trim() : '';
+    const normalizedPhone = normalizeUgandaMsisdn(rawPhone);
+    if (!normalizedPhone) {
+      res.status(400).json({
+        error: 'Enter a valid Ugandan Mobile Money phone number to bind (e.g., 0772000111).',
+      });
+      return;
+    }
+
+    account.boundWithdrawAccount = {
+      provider: body.provider,
+      accountName,
+      phone: normalizedPhone,
+      boundAt: `Today · ${nowLabel()}`,
+    };
+
+    res.json({
+      account: serializeAccount(account),
+      message: `Bound withdrawal account: ${body.provider} (${accountName} · ${normalizedPhone}).`,
+    });
+  });
+
+  app.post('/api/account/checkin', requireAuth, requireInvestor, (req: AuthenticatedRequest, res: Response) => {
     const account = accountsById.get(req.accountId!);
     if (!account) {
       res.status(404).json({ error: 'Account not found.' });
@@ -578,16 +753,22 @@ export async function createApiApp() {
     account.balance += FUNDING_CONSTANTS.dailyCheckinBonus;
     account.totalEarnings += FUNDING_CONSTANTS.dailyCheckinBonus;
     account.transactions.unshift({
-      id: `tx-${Date.now()}`,
+      id: `tx-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       type: 'checkin',
       label: 'Daily Check-in Bonus',
       amount: FUNDING_CONSTANTS.dailyCheckinBonus,
       timestamp: `Today · ${nowLabel()}`,
+      channel: 'Daily Reward',
+      status: 'Credited Automatically',
+      verificationState: 'verified',
     });
-    res.json({ account: serializeAccount(account) });
+    res.json({
+      account: serializeAccount(account),
+      message: 'Daily check-in (+300 UGX) credited automatically.',
+    });
   });
 
-  app.post('/api/plans/activate', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  app.post('/api/plans/activate', requireAuth, requireInvestor, (req: AuthenticatedRequest, res: Response) => {
     const account = accountsById.get(req.accountId!);
     if (!account) {
       res.status(404).json({ error: 'Account not found.' });
@@ -622,14 +803,17 @@ export async function createApiApp() {
       lastCollectedDay: 0,
     });
     account.transactions.unshift({
-      id: `tx-${Date.now()}`,
+      id: `tx-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       type: 'invest',
       label: `Activated ${plan.level} · ${plan.mattressLine}`,
       amount: -plan.investAmount,
       timestamp: `Today · ${nowLabel()}`,
+      channel: 'Mattress Plan',
+      status: 'Plan Activated',
+      verificationState: 'verified',
     });
 
-    // Credit 25-2-1 referral commission up the sponsor chain and mark active referral
+    // Credit 25-2-1 referral commission automatically up the sponsor chain after successful plan purchase
     const tiers: Array<{ level: 1 | 2 | 3; rate: number }> = [
       { level: 1, rate: FUNDING_CONSTANTS.level1CommissionRate },
       { level: 2, rate: FUNDING_CONSTANTS.level2CommissionRate },
@@ -641,23 +825,14 @@ export async function createApiApp() {
       const sponsor = accountsById.get(sponsorId);
       if (!sponsor) break;
       const comm = Math.round(plan.investAmount * tier.rate);
-      sponsor.balance += comm;
-      sponsor.referralEarnings += comm;
-      sponsor.transactions.unshift({
-        id: `tx-${Date.now()}-${tier.level}`,
-        type: 'bonus',
-        label: `L${tier.level} Referral Commission (${tier.rate * 100}% · ${account.name})`,
-        amount: comm,
-        timestamp: `Today · ${nowLabel()}`,
-      });
-      const refEntry = sponsor.referrals.find((r) => r.referredAccountId === account.id);
+      let refEntry = sponsor.referrals.find((r) => r.referredAccountId === account.id);
       if (refEntry) {
         refEntry.isActive = true;
         refEntry.planLevel = plan.level;
         refEntry.commissionEarned += comm;
       } else {
-        sponsor.referrals.unshift({
-          id: `ref-${Date.now()}-${tier.level}`,
+        refEntry = {
+          id: `ref-${Date.now()}-${tier.level}-${crypto.randomBytes(2).toString('hex')}`,
           name: account.name,
           level: tier.level,
           planLevel: plan.level,
@@ -665,15 +840,29 @@ export async function createApiApp() {
           date: `Today · ${nowLabel()}`,
           referredAccountId: account.id,
           isActive: true,
-        });
+        };
+        sponsor.referrals.unshift(refEntry);
       }
+      sponsor.balance += comm;
+      sponsor.referralEarnings += comm;
+      sponsor.transactions.unshift({
+        id: `tx-${Date.now()}-${tier.level}-${crypto.randomBytes(2).toString('hex')}`,
+        type: 'referral',
+        label: `L${tier.level} Referral Commission (${tier.rate * 100}% · ${account.name})`,
+        amount: comm,
+        timestamp: `Today · ${nowLabel()}`,
+        channel: `Level ${tier.level} Team`,
+        status: 'Credited After Purchase',
+        verificationState: 'verified',
+        referralId: refEntry.id,
+      });
       sponsorId = sponsor.referredByAccountId;
     }
 
     res.json({ account: serializeAccount(account), plan });
   });
 
-  app.post('/api/plans/:id/collect', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  app.post('/api/plans/:id/collect', requireAuth, requireInvestor, (req: AuthenticatedRequest, res: Response) => {
     const account = accountsById.get(req.accountId!);
     if (!account) {
       res.status(404).json({ error: 'Account not found.' });
@@ -693,16 +882,24 @@ export async function createApiApp() {
     account.balance += target.plan.dailyIncome;
     account.totalEarnings += target.plan.dailyIncome;
     account.transactions.unshift({
-      id: `tx-${Date.now()}`,
+      id: `tx-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       type: 'yield',
-      label: `${target.plan.level} Daily Income`,
+      label: `${target.plan.level} Daily Income (Day ${target.daysCompleted})`,
       amount: target.plan.dailyIncome,
       timestamp: `Today · ${nowLabel()}`,
+      channel: target.plan.mattressLine,
+      status: 'Credited Automatically',
+      verificationState: 'verified',
+      investmentId: target.id,
     });
-    res.json({ account: serializeAccount(account), collected: target.plan.dailyIncome });
+    res.json({
+      account: serializeAccount(account),
+      collected: target.plan.dailyIncome,
+      pendingVerification: false,
+    });
   });
 
-  app.post('/api/referrals/simulate', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  app.post('/api/referrals/simulate', requireAuth, requireInvestor, (req: AuthenticatedRequest, res: Response) => {
     const account = accountsById.get(req.accountId!);
     if (!account) {
       res.status(404).json({ error: 'Account not found.' });
@@ -710,24 +907,30 @@ export async function createApiApp() {
     }
     const samplePlan = VIP_PLANS[3];
     const earned = samplePlan.investAmount * FUNDING_CONSTANTS.level1CommissionRate;
+    const refId = `ref-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    account.balance += earned;
+    account.referralEarnings += earned;
     account.referrals.unshift({
-      id: `ref-${Date.now()}`,
+      id: refId,
       name: `Partner #${account.referrals.length + 1}`,
       level: 1,
       planLevel: samplePlan.level,
       commissionEarned: earned,
       date: `Today · ${nowLabel()}`,
+      isActive: true,
     });
-    account.referralEarnings += earned;
-    account.balance += earned;
     account.transactions.unshift({
-      id: `tx-${Date.now()}`,
-      type: 'bonus',
+      id: `tx-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      type: 'referral',
       label: `L1 Referral Commission (25% · ${samplePlan.level})`,
       amount: earned,
       timestamp: `Today · ${nowLabel()}`,
+      channel: 'Level 1 Team',
+      status: 'Credited After Purchase',
+      verificationState: 'verified',
+      referralId: refId,
     });
-    res.json({ account: serializeAccount(account), earned });
+    res.json({ account: serializeAccount(account), earned, pendingVerification: false });
   });
 
   // Payment Gateway Status (never exposes secret keys)
@@ -752,7 +955,7 @@ export async function createApiApp() {
     if (pending.mode === 'live' && pending.status === 'pending') {
       const check = await verifyObPayTransaction(pending.txRef, pending.amount);
       if (check.verified) {
-        settlePendingPayment(pending, `OBPay #${pending.txRef}`);
+        markPendingDepositGatewayReceived(pending, `OBPay #${pending.txRef}`);
       }
     }
     const plan = pending.planId ? VIP_PLANS.find((p) => p.id === pending.planId) : undefined;
@@ -766,8 +969,27 @@ export async function createApiApp() {
     });
   });
 
-  // Create OBPay Collection / Hosted Payment Link
-  app.post('/api/payments/create-link', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  function isDuplicateSubmittedTxId(txId: string, excludeTxRef?: string): boolean {
+    const target = txId.trim().toLowerCase();
+    if (!target) return false;
+    for (const acct of accountsById.values()) {
+      for (const tx of acct.transactions) {
+        if (
+          tx.type === 'deposit' &&
+          tx.verificationState !== 'rejected' &&
+          tx.txRef !== excludeTxRef &&
+          typeof tx.submittedTxId === 'string' &&
+          tx.submittedTxId.trim().toLowerCase() === target
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  // Create OBPay Collection / Deposit Request
+  app.post('/api/payments/create-link', requireAuth, requireInvestor, async (req: AuthenticatedRequest, res: Response) => {
     const account = accountsById.get(req.accountId!);
     if (!account) {
       res.status(404).json({ error: 'Account not found.' });
@@ -779,12 +1001,13 @@ export async function createApiApp() {
       provider?: string;
       planId?: string;
       phone?: string;
+      transactionId?: string;
     };
 
     const amount = Math.floor(Number(body.amount) || 0);
-    if (!Number.isFinite(amount) || amount < FUNDING_CONSTANTS.minDeposit) {
+    if (!Number.isFinite(amount) || amount < FUNDING_CONSTANTS.minDeposit || amount > 100_000_000) {
       res.status(400).json({
-        error: `Minimum deposit is ${formatUGX(FUNDING_CONSTANTS.minDeposit)}.`,
+        error: `Deposit amount must be between ${formatUGX(FUNDING_CONSTANTS.minDeposit)} and ${formatUGX(100_000_000)}.`,
       });
       return;
     }
@@ -809,6 +1032,24 @@ export async function createApiApp() {
       return;
     }
     const customerPhone = normalizedPhone ?? rawPhone.replace(/\s+/g, '');
+    const rawSubmittedTxId = typeof body.transactionId === 'string' ? body.transactionId.trim() : '';
+
+    if (rawSubmittedTxId.length > 0) {
+      if (rawSubmittedTxId.length < 4 || rawSubmittedTxId.length > 80 || !/^[a-zA-Z0-9._:/-]+$/.test(rawSubmittedTxId)) {
+        res.status(400).json({
+          error: 'Enter a valid payment reference (4–80 characters).',
+        });
+        return;
+      }
+      if (isDuplicateSubmittedTxId(rawSubmittedTxId)) {
+        res.status(409).json({
+          error: 'This payment reference has already been submitted.',
+        });
+        return;
+      }
+    }
+
+    const submittedTxId = rawSubmittedTxId || undefined;
 
     if (apiKey) {
       try {
@@ -838,6 +1079,7 @@ export async function createApiApp() {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify(collectPayload),
+          signal: AbortSignal.timeout(15000),
         });
 
         const rawText = await obPayResponse.text();
@@ -898,6 +1140,21 @@ export async function createApiApp() {
         };
         pendingPayments.set(txRef, pending);
 
+        const refLabel = submittedTxId || txRef;
+        account.transactions.unshift({
+          id: `tx-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+          type: 'deposit',
+          label: `Deposit via ${provider} · No: ${customerPhone} · Ref: ${refLabel}`,
+          amount,
+          timestamp: `Today · ${nowLabel()}`,
+          channel: provider,
+          status: 'Awaiting OBPay Confirmation',
+          verificationState: 'pending',
+          txRef,
+          submittedTxId,
+          submittedPhone: customerPhone,
+        });
+
         res.json({
           txRef,
           amount,
@@ -906,10 +1163,9 @@ export async function createApiApp() {
           promptSent,
           message:
             obPayData.data?.message ||
-            (promptSent
-              ? 'A Mobile Money PIN prompt was sent to your phone. Approve it to complete the deposit.'
-              : 'Deposit request initiated.'),
+            `OBPay prompt sent to ${customerPhone}. Approve the Mobile Money PIN prompt, then confirm for Admin verification.`,
           checkoutUrl: safeUrl,
+          account: serializeAccount(account),
         });
         return;
       } catch {
@@ -920,7 +1176,7 @@ export async function createApiApp() {
       }
     }
 
-    // Built-in OBPay UGX Payment Link Checkout (active when OBPAY_API_KEY is not set)
+    // Built-in Deposit Request queued for Admin verification (no Transaction ID required)
     const redirectBase = getSafeRedirectBase(req);
     const obPayLink = `${redirectBase}/?pay=${encodeURIComponent(txRef)}`;
     const pending: PendingPayment = {
@@ -936,17 +1192,33 @@ export async function createApiApp() {
     };
     pendingPayments.set(txRef, pending);
 
+    account.transactions.unshift({
+      id: `tx-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      type: 'deposit',
+      label: `Deposit via ${provider} · No: ${customerPhone} · Ref: ${txRef}`,
+      amount,
+      timestamp: `Today · ${nowLabel()}`,
+      channel: provider,
+      status: 'Pending Admin Verification',
+      verificationState: 'pending',
+      txRef,
+      submittedTxId,
+      submittedPhone: customerPhone,
+    });
+
     res.json({
       txRef,
       amount,
       provider,
       mode: 'crest_pay',
       checkoutUrl: obPayLink,
+      message: `Deposit (${formatUGX(amount)}) submitted with number ${customerPhone}. Waiting for Admin verification.`,
+      account: serializeAccount(account),
     });
   });
 
-  // Verify OBPay Payment & Credit Wallet
-  app.post('/api/payments/verify', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  // Record gateway confirmation & notify user that Admin verification is required
+  app.post('/api/payments/verify', requireAuth, requireInvestor, async (req: AuthenticatedRequest, res: Response) => {
     const body = (req.body ?? {}) as {
       txRef?: string;
       transactionId?: string;
@@ -956,37 +1228,99 @@ export async function createApiApp() {
     const pending = pendingPayments.get(txRef);
 
     if (!pending || pending.accountId !== req.accountId) {
-      res.status(404).json({ error: 'OBPay payment reference not found for this account.' });
+      res.status(404).json({ error: 'Payment reference not found for this account.' });
       return;
     }
 
     if (pending.status === 'settled') {
       const account = accountsById.get(pending.accountId)!;
-      res.json({ alreadySettled: true, account: serializeAccount(account) });
+      res.json({
+        alreadySettled: true,
+        account: serializeAccount(account),
+        message: 'This deposit has already been verified by Admin.',
+      });
       return;
     }
 
-    if (pending.mode === 'live') {
-      const refToVerify =
-        typeof body.transactionId === 'string' && body.transactionId.trim().length > 0
-          ? body.transactionId.trim()
-          : pending.txRef;
-      const verification = await verifyObPayTransaction(refToVerify, pending.amount);
-      if (!verification.verified) {
-        res.status(400).json({ error: verification.reason || 'OBPay verification failed.' });
+    const rawTxId = typeof body.transactionId === 'string' ? body.transactionId.trim() : '';
+    if (rawTxId.length > 0) {
+      if (rawTxId.length < 4 || rawTxId.length > 80 || !/^[a-zA-Z0-9._:/-]+$/.test(rawTxId)) {
+        res.status(400).json({ error: 'Enter a valid Transaction ID / Reference Number (4–80 characters).' });
         return;
       }
-      const updated = settlePendingPayment(pending, `OBPay #${refToVerify}`);
-      res.json({ account: serializeAccount(updated!), txRef: pending.txRef });
+      if (isDuplicateSubmittedTxId(rawTxId, pending.txRef)) {
+        res.status(409).json({
+          error: 'This Transaction ID has already been submitted on another deposit.',
+        });
+        return;
+      }
+    }
+    const cleanTxId = rawTxId || undefined;
+
+    const rawPhone = typeof body.payerPhone === 'string' ? body.payerPhone.trim() : '';
+    const normalizedPhone = rawPhone ? normalizeUgandaMsisdn(rawPhone) : null;
+    if (rawPhone && pending.provider !== 'Card / Bank' && !normalizedPhone) {
+      res.status(400).json({
+        error: 'Enter a valid Ugandan Mobile Money number (e.g., 0772000111).',
+      });
+      return;
+    }
+    const cleanPhone = normalizedPhone || (rawPhone.length >= 6 ? rawPhone : undefined);
+
+    if (pending.mode === 'live') {
+      let gatewayResult = await verifyObPayTransaction(pending.txRef, pending.amount);
+      if (!gatewayResult.verified && cleanTxId) {
+        gatewayResult = await verifyObPayTransaction(cleanTxId, pending.amount);
+      }
+      if (!gatewayResult.verified) {
+        res.status(400).json({
+          error:
+            gatewayResult.reason ||
+            'Payment is still awaiting OBPay confirmation. Approve the Mobile Money PIN prompt on your phone, then check again.',
+        });
+        return;
+      }
+      const updated = markPendingDepositGatewayReceived(
+        pending,
+        `OBPay #${pending.txRef}`,
+        cleanTxId,
+        cleanPhone
+      );
+      if (updated) {
+        const txRecord = updated.transactions.find((t) => t.txRef === pending.txRef);
+        if (txRecord) {
+          txRecord.gatewayConfirmed = true;
+          txRecord.status = 'Pending Admin Verification';
+        }
+      }
+      res.json({
+        pendingAdminVerification: true,
+        gatewayConfirmed: true,
+        account: serializeAccount(updated!),
+        txRef: pending.txRef,
+        message: 'OBPay confirmed your payment. Awaiting Admin approval to credit your wallet.',
+      });
       return;
     }
 
-    const cleanPhone =
-      typeof body.payerPhone === 'string' && body.payerPhone.trim().length >= 9
-        ? body.payerPhone.trim()
-        : pending.txRef;
-    const updated = settlePendingPayment(pending, cleanPhone);
-    res.json({ account: serializeAccount(updated!), txRef: pending.txRef });
+    const updated = markPendingDepositGatewayReceived(
+      pending,
+      cleanPhone || pending.txRef,
+      cleanTxId,
+      cleanPhone
+    );
+    if (updated) {
+      const txRecord = updated.transactions.find((t) => t.txRef === pending.txRef);
+      if (txRecord) {
+        txRecord.gatewayConfirmed = false;
+      }
+    }
+    res.json({
+      pendingAdminVerification: true,
+      account: serializeAccount(updated!),
+      txRef: pending.txRef,
+      message: 'Deposit submitted for Admin verification. Your balance will update once approved.',
+    });
   });
 
   // OBPay Server Webhook
@@ -1005,10 +1339,11 @@ export async function createApiApp() {
     }
 
     const webhookSecret = process.env.OBPAY_WEBHOOK_SECRET;
-    const rawHeader =
+    const rawHeaderValue =
       req.headers['x-obpay-signature'] ||
       req.headers['x-webhook-secret'] ||
       req.headers['x-signature'];
+    const rawHeader = Array.isArray(rawHeaderValue) ? rawHeaderValue[0] : rawHeaderValue;
     const signatureHeader =
       typeof rawHeader === 'string'
         ? rawHeader.replace(/^sha256=/i, '').trim()
@@ -1054,15 +1389,15 @@ export async function createApiApp() {
     ) {
       const verification = await verifyObPayTransaction(pending.txRef, pending.amount);
       if (verification.verified) {
-        settlePendingPayment(pending, `OBPay Webhook #${pending.txRef}`);
+        markPendingDepositGatewayReceived(pending, `OBPay Webhook #${pending.txRef}`);
       }
     }
 
     res.status(200).json({ received: true });
   });
 
-  // Withdrawal Payout via OBPay /v1/payouts
-  app.post('/api/payments/payout', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  // Withdrawal Request — Queued for Admin Verification (OBPay payout executes on Admin approval)
+  app.post('/api/payments/payout', requireAuth, requireInvestor, async (req: AuthenticatedRequest, res: Response) => {
     const account = accountsById.get(req.accountId!);
     if (!account) {
       res.status(404).json({ error: 'Account not found.' });
@@ -1083,10 +1418,16 @@ export async function createApiApp() {
       return;
     }
 
+    const bound = account.boundWithdrawAccount;
+    if (!bound) {
+      res.status(400).json({
+        error: 'Bind your Mobile Money withdrawal account before requesting a withdrawal.',
+      });
+      return;
+    }
+
     const body = (req.body ?? {}) as {
       amount?: number;
-      provider?: string;
-      phone?: string;
     };
     const amount = Math.floor(Number(body.amount) || 0);
     if (!Number.isFinite(amount) || amount < FUNDING_CONSTANTS.minWithdrawal) {
@@ -1100,102 +1441,32 @@ export async function createApiApp() {
       return;
     }
 
-    const provider = body.provider === 'Airtel Money' ? 'Airtel Money' : 'MTN MoMo';
+    const provider = bound.provider;
+    const payoutPhone = bound.phone;
     const netAmount = Math.floor(amount * (1 - FUNDING_CONSTANTS.withdrawalFeeRate));
-    const rawPayoutPhone =
-      typeof body.phone === 'string' && body.phone.trim().length > 0
-        ? body.phone.trim()
-        : account.phone;
-    const normalizedPayoutPhone = normalizeUgandaMsisdn(rawPayoutPhone);
-    if (!normalizedPayoutPhone) {
-      res.status(400).json({
-        error: 'Enter a valid Ugandan Mobile Money phone number for automatic payout.',
-      });
-      return;
-    }
-    const payoutPhone = normalizedPayoutPhone;
-    const apiKey = process.env.OBPAY_API_KEY?.trim();
 
-    if (apiKey) {
-      try {
-        const redirectBase = getSafeRedirectBase(req);
-        let registeredName = account.name || 'Crest Investor';
-        try {
-          const verifyNameRes = await fetch(`${OBPAY_BASE_URL}/verify-name`, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${apiKey}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ phone_number: payoutPhone }),
-          });
-          if (verifyNameRes.ok) {
-            const nameJson = (await verifyNameRes.json()) as {
-              data?: { name_found?: boolean; customer_name?: string };
-            };
-            if (nameJson.data?.name_found && nameJson.data.customer_name) {
-              registeredName = nameJson.data.customer_name;
-            }
-          }
-        } catch {
-          // Fallback to account name if name lookup times out
-        }
-
-        const payoutRes = await fetch(`${OBPAY_BASE_URL}/payouts`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            amount: netAmount,
-            currency: 'UGX',
-            phone_number: payoutPhone,
-            customer_name: registeredName,
-            reference: `OBP-PAY-${Date.now().toString(36).toUpperCase()}`,
-            callback_url: `${redirectBase}/api/payments/webhook`,
-            description: 'Crest Foam Mattress Yield Payout',
-          }),
-        });
-        const payoutText = await payoutRes.text();
-        let payoutData: { success?: boolean; status?: string; message?: string; error?: string } = {};
-        try {
-          payoutData = JSON.parse(payoutText);
-        } catch {
-          res.status(502).json({ error: 'Unexpected response from OBPay payout gateway.' });
-          return;
-        }
-        const okStatus = (payoutData.status || '').toLowerCase();
-        if (
-          !payoutRes.ok ||
-          payoutData.success === false ||
-          (okStatus && okStatus !== 'success' && okStatus !== 'pending' && okStatus !== 'successful')
-        ) {
-          res.status(502).json({
-            error: payoutData.error || payoutData.message || 'OBPay payout transfer failed.',
-          });
-          return;
-        }
-      } catch {
-        res.status(502).json({ error: 'Unable to reach OBPay payout gateway.' });
-        return;
-      }
-    }
-
+    // Reserve balance immediately to prevent duplicate withdrawals while Admin verifies
     account.balance -= amount;
     account.depositBalance = Math.min(account.depositBalance, account.balance);
     account.transactions.unshift({
-      id: `tx-${Date.now()}`,
+      id: `tx-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       type: 'withdraw',
-      label: `Auto Payout to ${provider} (${payoutPhone} · Net ${formatUGX(netAmount)})`,
+      label: `Withdraw to ${provider} (${bound.accountName} · ${payoutPhone} · Net ${formatUGX(netAmount)})`,
       amount: -amount,
       timestamp: `Today · ${nowLabel()}`,
+      channel: provider,
+      status: 'Pending Admin Verification',
+      verificationState: 'pending',
+      netAmount,
+      payoutPhone,
+      submittedPhone: payoutPhone,
     });
 
     res.json({
       account: serializeAccount(account),
       netAmount,
-      message: `Automatic ${provider} payout sent to ${payoutPhone}. Net payout: ${formatUGX(netAmount)} after 16% fee.`,
+      pendingVerification: true,
+      message: `Withdrawal request for ${formatUGX(amount)} to bound ${provider} (${payoutPhone}) submitted for Admin verification. Payout takes 5 mins – 2 hrs.`,
     });
   });
 
@@ -1211,13 +1482,64 @@ export async function createApiApp() {
     let totalReferrals = 0;
     let activeReferrals = 0;
 
+    const allTransactions: Array<{
+      id: string;
+      accountId: string;
+      memberName: string;
+      memberPhone: string;
+      type: ServerTransaction['type'];
+      label: string;
+      amount: number;
+      netAmount?: number;
+      channel?: string;
+      submittedTxId?: string;
+      submittedPhone?: string;
+      timestamp: string;
+      status: string;
+      verificationState: 'pending' | 'verified' | 'rejected';
+      gatewayConfirmed?: boolean;
+      verifiedAt?: string;
+    }> = [];
+
     const mappedInvestors = investors.map((inv) => {
       const invDeposit = inv.transactions
-        .filter((tx) => tx.type === 'deposit' && tx.amount > 0)
+        .filter(
+          (tx) =>
+            tx.type === 'deposit' &&
+            tx.amount > 0 &&
+            tx.verificationState !== 'pending' &&
+            tx.verificationState !== 'rejected'
+        )
         .reduce((sum, tx) => sum + tx.amount, 0);
       const invWithdraw = inv.transactions
-        .filter((tx) => tx.type === 'withdraw')
+        .filter(
+          (tx) =>
+            tx.type === 'withdraw' &&
+            tx.verificationState !== 'pending' &&
+            tx.verificationState !== 'rejected'
+        )
         .reduce((sum, tx) => sum + Math.abs(tx.amount), 0);
+
+      for (const tx of inv.transactions) {
+        allTransactions.push({
+          id: tx.id,
+          accountId: inv.id,
+          memberName: inv.name,
+          memberPhone: inv.phone,
+          type: tx.type,
+          label: tx.label,
+          amount: tx.amount,
+          netAmount: tx.netAmount,
+          channel: tx.channel,
+          submittedTxId: tx.type === 'withdraw' ? undefined : tx.submittedTxId || tx.txRef,
+          submittedPhone: tx.submittedPhone || tx.payoutPhone || inv.phone,
+          timestamp: tx.timestamp,
+          status: tx.status || 'Verified by Admin',
+          verificationState: tx.verificationState ?? 'verified',
+          gatewayConfirmed: tx.gatewayConfirmed,
+          verifiedAt: tx.verifiedAt,
+        });
+      }
 
       if (inv.activeInvestments.length > 0) {
         totalActiveInvestors += 1;
@@ -1258,14 +1580,49 @@ export async function createApiApp() {
         totalReferrals: invTotalReferrals,
         activeReferrals: invActiveReferrals,
         withdrawFrozen: inv.withdrawFrozen,
+        boundWithdrawAccount: inv.boundWithdrawAccount ?? null,
         createdAt: inv.createdAt,
+        registeredAtMs: inv.registeredAtMs ?? 0,
         activeInvestments: inv.activeInvestments,
       };
     });
 
+    mappedInvestors.sort((a, b) => (b.registeredAtMs ?? 0) - (a.registeredAtMs ?? 0));
+
     const adminAccount =
       accountsById.get('acct-crest-admin') ??
       [...accountsById.values()].find((acct) => acct.role === 'admin');
+
+    if (adminAccount) {
+      for (const tx of adminAccount.transactions) {
+        allTransactions.push({
+          id: tx.id,
+          accountId: adminAccount.id,
+          memberName: adminAccount.name,
+          memberPhone: adminAccount.phone,
+          type: tx.type,
+          label: tx.label,
+          amount: tx.amount,
+          netAmount: tx.netAmount,
+          channel: tx.channel,
+          submittedTxId: tx.type === 'withdraw' ? undefined : tx.submittedTxId || tx.txRef,
+          submittedPhone: tx.submittedPhone || tx.payoutPhone || adminAccount.phone,
+          timestamp: tx.timestamp,
+          status: tx.status || 'Verified by Admin',
+          verificationState: tx.verificationState ?? 'verified',
+          gatewayConfirmed: tx.gatewayConfirmed,
+          verifiedAt: tx.verifiedAt,
+        });
+      }
+    }
+
+    const orderWeight = (state: 'pending' | 'verified' | 'rejected') =>
+      state === 'pending' ? 0 : state === 'verified' ? 1 : 2;
+    allTransactions.sort((a, b) => orderWeight(a.verificationState) - orderWeight(b.verificationState));
+
+    const pendingVerificationsCount = allTransactions.filter(
+      (t) => t.verificationState === 'pending'
+    ).length;
 
     return {
       metrics: {
@@ -1275,8 +1632,10 @@ export async function createApiApp() {
         totalWithdraw,
         totalReferrals,
         activeReferrals,
+        pendingVerificationsCount,
       },
       investors: mappedInvestors,
+      transactions: allTransactions,
       adminInvite: {
         inviteCode: adminAccount?.inviteCode ?? 'CRESTADMIN',
         referrals: adminAccount?.referrals ?? [],
@@ -1288,6 +1647,221 @@ export async function createApiApp() {
   app.get('/api/admin/overview', requireAuth, requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
     res.json(computeAdminSummary());
   });
+
+  app.post(
+    '/api/admin/transactions/:txId/verify',
+    requireAuth,
+    requireAdmin,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const txId = String(req.params.txId || '').trim();
+      const body = (req.body ?? {}) as { action?: 'approve' | 'reject'; reason?: string };
+      const action = body.action === 'reject' ? 'reject' : body.action === 'approve' ? 'approve' : null;
+      if (!action) {
+        res.status(400).json({ error: 'Specify action: approve or reject.' });
+        return;
+      }
+
+      let targetAccount: InvestorAccount | null = null;
+      let targetTx: ServerTransaction | null = null;
+      for (const acct of accountsById.values()) {
+        const found = acct.transactions.find((t) => t.id === txId);
+        if (found) {
+          targetAccount = acct;
+          targetTx = found;
+          break;
+        }
+      }
+
+      if (!targetAccount || !targetTx) {
+        res.status(404).json({ error: 'Transaction record not found.' });
+        return;
+      }
+
+      if (targetTx.type !== 'deposit' && targetTx.type !== 'withdraw') {
+        res.status(400).json({
+          error: 'Only deposits and withdrawals require Admin approval. Other activities settle automatically.',
+        });
+        return;
+      }
+
+      if (targetTx.verificationState !== 'pending') {
+        res.status(400).json({ error: 'This transaction has already been verified or rejected.' });
+        return;
+      }
+
+      const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 80) : '';
+      const verifiedTime = `Today · ${nowLabel()}`;
+
+      if (action === 'approve') {
+        if (targetTx.type === 'deposit') {
+          targetAccount.balance += targetTx.amount;
+          targetAccount.depositBalance += targetTx.amount;
+          if (targetTx.txRef) {
+            const pendingPay = pendingPayments.get(targetTx.txRef);
+            if (pendingPay) pendingPay.status = 'settled';
+          }
+          targetTx.verificationState = 'verified';
+          targetTx.status = 'Deposit Verified';
+          targetTx.verifiedAt = verifiedTime;
+        } else if (targetTx.type === 'withdraw') {
+          const apiKey = process.env.OBPAY_API_KEY?.trim();
+          const rawPayoutPhone =
+            targetTx.payoutPhone ||
+            targetAccount.boundWithdrawAccount?.phone ||
+            targetAccount.phone;
+          const payoutPhone = normalizeUgandaMsisdn(rawPayoutPhone) || rawPayoutPhone;
+          const netAmount =
+            typeof targetTx.netAmount === 'number' && targetTx.netAmount > 0
+              ? targetTx.netAmount
+              : Math.floor(Math.abs(targetTx.amount) * (1 - FUNDING_CONSTANTS.withdrawalFeeRate));
+
+          if (apiKey) {
+            try {
+              const redirectBase = getSafeRedirectBase(req);
+              let registeredName =
+                targetAccount.boundWithdrawAccount?.accountName ||
+                targetAccount.name ||
+                'Crest Investor';
+              try {
+                const verifyNameRes = await fetch(`${OBPAY_BASE_URL}/verify-name`, {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${apiKey}`,
+                    'Content-Type': 'application/json',
+                  },
+                  body: JSON.stringify({ phone_number: payoutPhone }),
+                  signal: AbortSignal.timeout(15000),
+                });
+                if (verifyNameRes.ok) {
+                  const nameJson = (await verifyNameRes.json()) as {
+                    data?: { name_found?: boolean; customer_name?: string };
+                  };
+                  if (nameJson.data?.name_found && nameJson.data.customer_name) {
+                    registeredName = nameJson.data.customer_name;
+                  }
+                }
+              } catch {
+                // Fallback to bound account name or investor name
+              }
+
+              const payoutRef = `OBP-PAY-${Date.now().toString(36).toUpperCase()}`;
+              const payoutRes = await fetch(`${OBPAY_BASE_URL}/payouts`, {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${apiKey}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  amount: netAmount,
+                  currency: 'UGX',
+                  phone_number: payoutPhone,
+                  customer_name: registeredName,
+                  reference: payoutRef,
+                  callback_url: `${redirectBase}/api/payments/webhook`,
+                  description: 'Crest Foam Verified Yield Payout',
+                }),
+                signal: AbortSignal.timeout(15000),
+              });
+              const payoutText = await payoutRes.text();
+              let payoutData: {
+                success?: boolean;
+                status?: string;
+                message?: string;
+                error?: string;
+                data?: { reference?: string };
+              } = {};
+              try {
+                payoutData = JSON.parse(payoutText);
+              } catch {
+                res.status(502).json({ error: 'Unexpected response from OBPay payout gateway.' });
+                return;
+              }
+              const okStatus = (payoutData.status || '').toLowerCase();
+              if (
+                !payoutRes.ok ||
+                payoutData.success === false ||
+                (okStatus && okStatus !== 'success' && okStatus !== 'pending' && okStatus !== 'successful')
+              ) {
+                res.status(502).json({
+                  error: payoutData.error || payoutData.message || 'OBPay payout transfer failed.',
+                });
+                return;
+              }
+              targetTx.txRef = payoutData.data?.reference || payoutRef;
+              targetTx.gatewayConfirmed = true;
+            } catch {
+              res.status(502).json({ error: 'Unable to reach OBPay payout gateway.' });
+              return;
+            }
+          }
+
+          targetTx.verificationState = 'verified';
+          targetTx.status = 'Successful Withdraw';
+          targetTx.verifiedAt = verifiedTime;
+        } else if (targetTx.type === 'referral') {
+          targetAccount.balance += targetTx.amount;
+          targetAccount.referralEarnings += targetTx.amount;
+          if (targetTx.referralId) {
+            const refEntry = targetAccount.referrals.find((r) => r.id === targetTx.referralId);
+            if (refEntry) {
+              refEntry.commissionEarned += targetTx.amount;
+              refEntry.isActive = true;
+            }
+          }
+          targetTx.verificationState = 'verified';
+          targetTx.status = 'Referral Verified';
+          targetTx.verifiedAt = verifiedTime;
+        } else if (targetTx.type === 'yield' || targetTx.type === 'checkin') {
+          targetAccount.balance += targetTx.amount;
+          targetAccount.totalEarnings += targetTx.amount;
+          targetTx.verificationState = 'verified';
+          targetTx.status = 'Verified by Admin';
+          targetTx.verifiedAt = verifiedTime;
+        } else {
+          targetTx.verificationState = 'verified';
+          targetTx.status = 'Verified by Admin';
+          targetTx.verifiedAt = verifiedTime;
+        }
+
+        res.json({
+          ...computeAdminSummary(),
+          message: `Verified ${targetTx.type} (${formatUGX(Math.abs(targetTx.amount))}) for ${targetAccount.name}.`,
+        });
+        return;
+      }
+
+      // Handle Rejection safely
+      if (targetTx.type === 'withdraw') {
+        targetAccount.balance += Math.abs(targetTx.amount);
+        targetTx.status = reason ? `Rejected & Refunded: ${reason}` : 'Rejected by Admin (Refunded)';
+      } else if (targetTx.type === 'deposit') {
+        if (targetTx.txRef) {
+          const pendingPay = pendingPayments.get(targetTx.txRef);
+          if (pendingPay) pendingPay.status = 'failed';
+        }
+        targetTx.status = reason ? `Rejected: ${reason}` : 'Rejected by Admin';
+      } else if (targetTx.type === 'checkin') {
+        targetAccount.checkedInToday = false;
+        targetTx.status = reason ? `Rejected: ${reason}` : 'Rejected by Admin';
+      } else if (targetTx.type === 'yield' && targetTx.investmentId) {
+        const inv = targetAccount.activeInvestments.find((i) => i.id === targetTx.investmentId);
+        if (inv && inv.daysCompleted > 0) {
+          inv.daysCompleted -= 1;
+          inv.lastCollectedDay = inv.daysCompleted;
+        }
+        targetTx.status = reason ? `Rejected: ${reason}` : 'Rejected by Admin';
+      } else {
+        targetTx.status = reason ? `Rejected: ${reason}` : 'Rejected by Admin';
+      }
+      targetTx.verificationState = 'rejected';
+      targetTx.verifiedAt = verifiedTime;
+
+      res.json({
+        ...computeAdminSummary(),
+        message: `Rejected ${targetTx.type} for ${targetAccount.name}.`,
+      });
+    }
+  );
 
   app.post(
     '/api/admin/investors/invite',
@@ -1346,6 +1920,7 @@ export async function createApiApp() {
         withdrawFrozen: false,
         referredByAccountId: admin.id,
         createdAt: `Today · ${nowLabel()}`,
+        registeredAtMs: Date.now(),
         activeInvestments: [],
         referrals: [],
         transactions: [
