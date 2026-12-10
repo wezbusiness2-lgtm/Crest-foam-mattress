@@ -7,6 +7,7 @@ import {
   Clock,
   Copy,
   Gift,
+  ImageIcon,
   Layers,
   Link2,
   Lock,
@@ -20,6 +21,7 @@ import {
   UserCheck,
   UserPlus,
   Users,
+  X,
   XCircle,
 } from 'lucide-react';
 import { VIP_PLANS, formatUGX } from '../data/crestPlans';
@@ -52,6 +54,7 @@ export interface AdminTransactionRecord {
   channel?: string;
   submittedTxId?: string;
   submittedPhone?: string;
+  submittedScreenshot?: string;
   timestamp: string;
   status: string;
   verificationState: 'pending' | 'verified' | 'rejected';
@@ -87,6 +90,12 @@ export interface InvitedMemberResult {
   inviteCode: string;
 }
 
+export interface ObPayAdminConfig {
+  gatewayConfigured: boolean;
+  subMerchantId: string;
+  source: 'env' | 'admin' | 'none';
+}
+
 interface AdminDashboardProps {
   metrics: AdminMetrics;
   investors: AdminInvestorRecord[];
@@ -94,8 +103,11 @@ interface AdminDashboardProps {
   adminInviteCode: string;
   adminReferrals: ReferralMember[];
   adminReferralEarnings: number;
+  obpayConfig?: ObPayAdminConfig;
   loading: boolean;
   onRefresh: () => Promise<void>;
+  onSaveObPayConfig: (subMerchantId: string) => Promise<void>;
+  onDetectObPayConfig: () => Promise<void>;
   onVerifyTransaction: (
     txId: string,
     action: 'approve' | 'reject',
@@ -125,8 +137,11 @@ export function AdminDashboard({
   adminInviteCode,
   adminReferrals,
   adminReferralEarnings,
+  obpayConfig,
   loading,
   onRefresh,
+  onSaveObPayConfig,
+  onDetectObPayConfig,
   onVerifyTransaction,
   onInviteMember,
   onRegenerateInviteCode,
@@ -151,6 +166,15 @@ export function AdminDashboard({
   const [invitePassword, setInvitePassword] = useState('');
   const [inviteError, setInviteError] = useState('');
   const [lastInvitedMember, setLastInvitedMember] = useState<InvitedMemberResult | null>(null);
+  const [previewTx, setPreviewTx] = useState<AdminTransactionRecord | null>(null);
+  const [subMerchantInput, setSubMerchantInput] = useState(obpayConfig?.subMerchantId ?? '');
+
+  React.useEffect(() => {
+    setSubMerchantInput(obpayConfig?.subMerchantId ?? '');
+  }, [obpayConfig?.subMerchantId]);
+
+  const isSafeScreenshotUrl = (src?: string) =>
+    Boolean(src && /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(src.trim()));
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const adminInviteUrl = `${origin}/?ref=${encodeURIComponent(adminInviteCode)}`;
@@ -600,12 +624,24 @@ export function AdminDashboard({
                               No: {tx.submittedPhone || tx.memberPhone}
                             </p>
                             <p className="mt-0.5 font-bold text-sky-800">
-                              {tx.submittedTxId ? `Ref: ${tx.submittedTxId}` : 'System Verified'}
+                              {tx.submittedTxId ? `TxID: ${tx.submittedTxId}` : 'System Verified'}
                             </p>
                             {tx.gatewayConfirmed && (
                               <span className="mt-1 inline-flex items-center gap-1 rounded bg-emerald-100 px-1.5 py-0.5 font-sans text-[10px] font-extrabold text-emerald-800">
                                 OBPay Confirmed
                               </span>
+                            )}
+                            {isSafeScreenshotUrl(tx.submittedScreenshot) && (
+                              <div className="mt-1.5 flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewTx(tx)}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1 font-sans text-[11px] font-extrabold text-sky-800 hover:bg-sky-100 cursor-pointer"
+                                >
+                                  <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                                  View Screenshot
+                                </button>
+                              </div>
                             )}
                           </>
                         )}
@@ -872,6 +908,82 @@ export function AdminDashboard({
               </div>
             </div>
           )}
+        </div>
+      </section>
+
+      {/* OBPay Sub-Merchant Routing Setting */}
+      <section
+        aria-label="OBPay Gateway Sub-Merchant Settings"
+        className="rounded-3xl border border-sky-200 bg-white p-5 shadow-xs sm:p-6"
+      >
+        <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-extrabold text-slate-900">
+                OBPay Sub-Merchant Settings
+              </h2>
+              <span
+                className={`rounded-md px-2 py-0.5 text-[11px] font-extrabold ${
+                  obpayConfig?.gatewayConfigured
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-slate-100 text-slate-700'
+                }`}
+              >
+                {obpayConfig?.gatewayConfigured ? 'OBPay Key Connected' : 'OBPay Key Not Set'}
+              </span>
+            </div>
+            <p className="mt-1 text-xs font-medium text-slate-600">
+              If your OBPay key is an aggregator/platform key asking for{' '}
+              <span className="font-mono font-bold text-slate-800">sub_merchant_id</span>, paste the{' '}
+              <span className="font-mono font-bold text-slate-800">merchant_id</span> OBPay assigned to
+              your sub-merchant below.
+            </p>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void runAction('save-obpay-submerchant', () =>
+                onSaveObPayConfig(subMerchantInput.trim())
+              );
+            }}
+            className="flex flex-col gap-2 sm:flex-row sm:items-center"
+          >
+            <input
+              type="text"
+              value={subMerchantInput}
+              onChange={(e) => setSubMerchantInput(e.target.value)}
+              disabled={obpayConfig?.source === 'env'}
+              placeholder="Paste OBPay sub_merchant_id"
+              aria-label="OBPay Sub-Merchant ID"
+              className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 font-mono text-xs font-bold text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none disabled:bg-slate-100 sm:w-64"
+            />
+            {obpayConfig?.source === 'env' ? (
+              <span className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-bold text-sky-900 whitespace-nowrap">
+                Set via OBPAY_SUB_MERCHANT_ID Secret
+              </span>
+            ) : (
+              <button
+                type="submit"
+                disabled={busyKey === 'save-obpay-submerchant'}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-sky-600 px-4 text-xs font-extrabold text-white hover:bg-sky-700 disabled:opacity-60 whitespace-nowrap cursor-pointer"
+              >
+                {busyKey === 'save-obpay-submerchant' ? 'Saving...' : 'Save Sub-Merchant ID'}
+              </button>
+            )}
+            {obpayConfig?.gatewayConfigured && obpayConfig?.source !== 'env' && (
+              <button
+                type="button"
+                disabled={busyKey === 'detect-obpay-submerchant'}
+                onClick={() =>
+                  void runAction('detect-obpay-submerchant', () => onDetectObPayConfig())
+                }
+                className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-sky-200 bg-sky-50 px-3.5 text-xs font-extrabold text-sky-800 hover:bg-sky-100 disabled:opacity-60 whitespace-nowrap cursor-pointer"
+              >
+                {busyKey === 'detect-obpay-submerchant' ? 'Checking...' : 'Auto-Detect ID'}
+              </button>
+            )}
+          </form>
         </div>
       </section>
 
@@ -1235,6 +1347,92 @@ export function AdminDashboard({
               </section>
             );
           })}
+        </div>
+      )}
+
+      {previewTx && isSafeScreenshotUrl(previewTx.submittedScreenshot) && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Deposit Payment Screenshot Preview"
+        >
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  Deposit Screenshot · {previewTx.memberName}
+                </h3>
+                <p className="font-mono text-xs font-bold text-slate-600">
+                  +{formatUGX(previewTx.amount)} · No: {previewTx.submittedPhone || previewTx.memberPhone}
+                </p>
+                {previewTx.submittedTxId && (
+                  <p className="font-mono text-xs font-extrabold text-sky-800">
+                    TxID: {previewTx.submittedTxId}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewTx(null)}
+                aria-label="Close screenshot preview"
+                className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="mt-4 overflow-hidden rounded-2xl border border-slate-200 bg-slate-50 p-2">
+              <img
+                src={previewTx.submittedScreenshot}
+                alt={`Payment screenshot for ${previewTx.memberName}`}
+                className="mx-auto max-h-[55vh] w-full rounded-xl object-contain"
+              />
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+              {previewTx.verificationState === 'pending' && (
+                <>
+                  <button
+                    type="button"
+                    disabled={busyKey === `verify-${previewTx.id}`}
+                    onClick={() => {
+                      const targetId = previewTx.id;
+                      void runAction(`verify-${targetId}`, async () => {
+                        await onVerifyTransaction(targetId, 'approve');
+                        setPreviewTx(null);
+                      });
+                    }}
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+                  >
+                    <Check className="h-4 w-4" aria-hidden="true" />
+                    Approve &amp; Credit
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyKey === `verify-${previewTx.id}`}
+                    onClick={() => {
+                      const targetId = previewTx.id;
+                      void runAction(`verify-${targetId}`, async () => {
+                        await onVerifyTransaction(targetId, 'reject');
+                        setPreviewTx(null);
+                      });
+                    }}
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 text-xs font-extrabold text-rose-700 hover:bg-rose-100 disabled:opacity-60 cursor-pointer"
+                  >
+                    Reject
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setPreviewTx(null)}
+                className="inline-flex min-h-[42px] items-center rounded-xl border border-slate-200 bg-white px-4 text-xs font-extrabold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

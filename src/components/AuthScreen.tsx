@@ -17,6 +17,9 @@ import {
 import { FUNDING_CONSTANTS, formatUGX } from '../data/crestPlans';
 
 interface AuthScreenProps {
+  isAdminLogin?: boolean;
+  onEnterAdminLogin?: () => void;
+  onExitAdminLogin?: () => void;
   onAuthenticate: (payload: {
     mode: 'demo' | 'login' | 'register';
     name: string;
@@ -26,12 +29,19 @@ interface AuthScreenProps {
   }) => Promise<{ ok: boolean; error?: string }>;
 }
 
-export function AuthScreen({ onAuthenticate }: AuthScreenProps) {
+export function AuthScreen({
+  isAdminLogin = false,
+  onEnterAdminLogin,
+  onExitAdminLogin,
+  onAuthenticate,
+}: AuthScreenProps) {
   const initialRef =
-    typeof window !== 'undefined'
+    typeof window !== 'undefined' && !isAdminLogin
       ? (new URLSearchParams(window.location.search).get('ref') ?? '').trim().toUpperCase()
       : '';
-  const [mode, setMode] = useState<'login' | 'register'>(initialRef ? 'register' : 'login');
+  const [mode, setMode] = useState<'login' | 'register'>(
+    !isAdminLogin && initialRef ? 'register' : 'login'
+  );
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
@@ -41,6 +51,8 @@ export function AuthScreen({ onAuthenticate }: AuthScreenProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [resetNotice, setResetNotice] = useState('');
+
+  const effectiveMode = isAdminLogin ? 'login' : mode;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -57,7 +69,7 @@ export function AuthScreen({ onAuthenticate }: AuthScreenProps) {
       return;
     }
 
-    if (mode === 'register' && name.trim().length < 2) {
+    if (effectiveMode === 'register' && name.trim().length < 2) {
       setError('Enter your full name to register your Crest Foam account.');
       return;
     }
@@ -65,11 +77,11 @@ export function AuthScreen({ onAuthenticate }: AuthScreenProps) {
     setError('');
     setIsSubmitting(true);
     const res = await onAuthenticate({
-      mode,
-      name: mode === 'register' ? name.trim() : 'Crest Investor',
+      mode: effectiveMode,
+      name: effectiveMode === 'register' ? name.trim() : 'Crest Investor',
       phone: cleanedPhone,
       password,
-      referralCode: referralCode.trim(),
+      referralCode: effectiveMode === 'register' ? referralCode.trim() : '',
     });
     setIsSubmitting(false);
     if (!res.ok) {
@@ -93,72 +105,85 @@ export function AuthScreen({ onAuthenticate }: AuthScreenProps) {
               <rect x="3" y="26" width="34" height="6" rx="3" fill="#0F172A" />
             </svg>
             <span className="font-display text-3xl font-extrabold tracking-tight text-slate-900">
-              CREST FOAM
+              {isAdminLogin ? 'CREST FOAM ADMIN' : 'CREST FOAM'}
             </span>
           </div>
           <p className="mt-2 text-xs font-bold tracking-[0.14em] text-sky-800 uppercase">
-            Uganda&apos;s Premier Mattress Investment
+            {isAdminLogin
+              ? 'Authorized Administrator Access'
+              : "Uganda's Premier Mattress Investment"}
           </p>
           <p className="mt-1.5 font-display text-xl font-semibold italic text-amber-800">
-            Rest Assured, Earn Daily
+            {isAdminLogin ? 'Operations & Deposit Approval Console' : 'Rest Assured, Earn Daily'}
           </p>
         </div>
 
         {/* Auth Card */}
         <div className="mt-6 rounded-3xl border border-sky-100 bg-white/95 p-5 shadow-xl shadow-sky-900/5 sm:p-6">
-          {/* Welcome Bonus Banner */}
-          <div className="flex items-center justify-between gap-3 rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3 text-sky-900">
-            <Gift className="h-5 w-5 shrink-0 text-sky-600" aria-hidden="true" />
-            <p className="text-center text-xs font-bold leading-snug tracking-wide">
-              FREE REGISTRATION · GET {formatUGX(FUNDING_CONSTANTS.registrationBonus)} WELCOME BONUS
-            </p>
-            <Award className="h-5 w-5 shrink-0 text-sky-600" aria-hidden="true" />
-          </div>
+          {isAdminLogin ? (
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-900 px-4 py-3 text-white">
+              <ShieldCheck className="h-5 w-5 shrink-0 text-sky-400" aria-hidden="true" />
+              <p className="text-center text-xs font-bold leading-snug tracking-wide">
+                ADMIN SIGN IN · ENTER ADMIN PHONE &amp; PASSWORD
+              </p>
+              <ShieldCheck className="h-5 w-5 shrink-0 text-sky-400" aria-hidden="true" />
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3 text-sky-900">
+              <Gift className="h-5 w-5 shrink-0 text-sky-600" aria-hidden="true" />
+              <p className="text-center text-xs font-bold leading-snug tracking-wide">
+                FREE REGISTRATION · GET {formatUGX(FUNDING_CONSTANTS.registrationBonus)} WELCOME BONUS
+              </p>
+              <Award className="h-5 w-5 shrink-0 text-sky-600" aria-hidden="true" />
+            </div>
+          )}
 
           {/* Login / Register Toggle */}
-          <div
-            role="tablist"
-            aria-label="Account authentication mode"
-            className="mt-5 grid grid-cols-2 gap-1.5 rounded-2xl bg-sky-50 p-1.5"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'login'}
-              onClick={() => {
-                setMode('login');
-                setError('');
-              }}
-              className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
-                mode === 'login'
-                  ? 'bg-sky-600 text-white shadow-sm'
-                  : 'text-sky-900 hover:bg-sky-100/70'
-              }`}
+          {!isAdminLogin && (
+            <div
+              role="tablist"
+              aria-label="Account authentication mode"
+              className="mt-5 grid grid-cols-2 gap-1.5 rounded-2xl bg-sky-50 p-1.5"
             >
-              <LogIn className="h-4 w-4" aria-hidden="true" />
-              Login
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'register'}
-              onClick={() => {
-                setMode('register');
-                setError('');
-              }}
-              className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
-                mode === 'register'
-                  ? 'bg-sky-600 text-white shadow-sm'
-                  : 'text-sky-900 hover:bg-sky-100/70'
-              }`}
-            >
-              <UserPlus className="h-4 w-4" aria-hidden="true" />
-              Register
-            </button>
-          </div>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveMode === 'login'}
+                onClick={() => {
+                  setMode('login');
+                  setError('');
+                }}
+                className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
+                  effectiveMode === 'login'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-sky-900 hover:bg-sky-100/70'
+                }`}
+              >
+                <LogIn className="h-4 w-4" aria-hidden="true" />
+                Login
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveMode === 'register'}
+                onClick={() => {
+                  setMode('register');
+                  setError('');
+                }}
+                className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
+                  effectiveMode === 'register'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-sky-900 hover:bg-sky-100/70'
+                }`}
+              >
+                <UserPlus className="h-4 w-4" aria-hidden="true" />
+                Register
+              </button>
+            </div>
+          )}
 
           <form onSubmit={handleSubmit} className="mt-5 space-y-3.5">
-            {mode === 'register' && (
+            {effectiveMode === 'register' && (
               <div className="relative">
                 <User
                   className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
@@ -217,7 +242,7 @@ export function AuthScreen({ onAuthenticate }: AuthScreenProps) {
               </button>
             </div>
 
-            {mode === 'register' && (
+            {effectiveMode === 'register' && (
               <div className="space-y-1.5">
                 <div className="relative">
                   <UserPlus
@@ -239,28 +264,30 @@ export function AuthScreen({ onAuthenticate }: AuthScreenProps) {
               </div>
             )}
 
-            <div className="flex items-center justify-between pt-1 text-xs">
-              <label className="inline-flex cursor-pointer items-center gap-2 text-slate-600">
-                <input
-                  type="checkbox"
-                  checked={rememberMe}
-                  onChange={(e) => setRememberMe(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 accent-sky-600"
-                />
-                Remember me
-              </label>
-              <button
-                type="button"
-                onClick={() =>
-                  setResetNotice(
-                    'Enter your phone number above and contact Crest Foam support or register a new account.'
-                  )
-                }
-                className="font-semibold text-sky-700 hover:text-sky-800 cursor-pointer"
-              >
-                Forgot password?
-              </button>
-            </div>
+            {!isAdminLogin && (
+              <div className="flex items-center justify-between pt-1 text-xs">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-slate-600">
+                  <input
+                    type="checkbox"
+                    checked={rememberMe}
+                    onChange={(e) => setRememberMe(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 accent-sky-600"
+                  />
+                  Remember me
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setResetNotice(
+                      'Enter your phone number above and contact Crest Foam support or register a new account.'
+                    )
+                  }
+                  className="font-semibold text-sky-700 hover:text-sky-800 cursor-pointer"
+                >
+                  Forgot password?
+                </button>
+              </div>
+            )}
 
             {error && (
               <p className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
@@ -277,48 +304,81 @@ export function AuthScreen({ onAuthenticate }: AuthScreenProps) {
             <button
               type="submit"
               disabled={isSubmitting}
-              className="mt-2 inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-5 text-sm font-bold text-white shadow-md shadow-sky-600/20 transition-colors hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
+              className={`mt-2 inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl px-5 text-sm font-bold text-white shadow-md transition-colors disabled:opacity-60 cursor-pointer ${
+                isAdminLogin
+                  ? 'bg-slate-900 shadow-slate-900/20 hover:bg-slate-800'
+                  : 'bg-sky-600 shadow-sky-600/20 hover:bg-sky-700'
+              }`}
             >
               {isSubmitting
                 ? 'Signing in...'
-                : mode === 'login'
+                : isAdminLogin
+                ? 'Sign In to Admin Console'
+                : effectiveMode === 'login'
                 ? 'Login'
                 : 'Register & Claim 5,000 UGX'}
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </button>
           </form>
 
-          <div className="mt-4 flex flex-col items-center gap-2 text-center text-xs text-slate-600">
-            <p>
-              {mode === 'login' ? "Don't have an account? " : 'Already have an account? '}
+          {isAdminLogin ? (
+            <div className="mt-4 flex flex-col items-center gap-2 text-center text-xs text-slate-600">
+              {onExitAdminLogin && (
+                <button
+                  type="button"
+                  onClick={onExitAdminLogin}
+                  className="font-semibold text-sky-700 hover:underline cursor-pointer"
+                >
+                  Return to Investor Portal
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="mt-4 flex flex-col items-center gap-2 text-center text-xs text-slate-600">
+              <p>
+                {effectiveMode === 'login' ? "Don't have an account? " : 'Already have an account? '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode(effectiveMode === 'login' ? 'register' : 'login');
+                    setError('');
+                  }}
+                  className="font-bold text-sky-700 hover:underline cursor-pointer"
+                >
+                  {effectiveMode === 'login' ? 'Register Now' : 'Login'}
+                </button>
+              </p>
               <button
                 type="button"
-                onClick={() => {
-                  setMode(mode === 'login' ? 'register' : 'login');
-                  setError('');
-                }}
-                className="font-bold text-sky-700 hover:underline cursor-pointer"
+                disabled={isSubmitting}
+                onClick={() =>
+                  onAuthenticate({
+                    mode: 'demo',
+                    name: 'Crest Investor',
+                    phone: '+256772000111',
+                    password: '',
+                    referralCode: '',
+                  })
+                }
+                className="font-semibold text-slate-500 hover:text-sky-700 cursor-pointer"
               >
-                {mode === 'login' ? 'Register Now' : 'Login'}
+                Continue with Preview Investor Account
               </button>
-            </p>
-            <button
-              type="button"
-              disabled={isSubmitting}
-              onClick={() =>
-                onAuthenticate({
-                  mode: 'demo',
-                  name: 'Crest Investor',
-                  phone: '+256772000111',
-                  password: '',
-                  referralCode: '',
-                })
-              }
-              className="font-semibold text-slate-500 hover:text-sky-700 cursor-pointer"
-            >
-              Continue with Preview Investor Account
-            </button>
-          </div>
+              {onEnterAdminLogin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError('');
+                    onEnterAdminLogin();
+                  }}
+                  className="inline-flex items-center gap-1.5 pt-1 font-bold text-slate-700 hover:text-sky-700 cursor-pointer"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
+                  Admin Console Sign In
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Bottom 3-Column Trust Strip */}

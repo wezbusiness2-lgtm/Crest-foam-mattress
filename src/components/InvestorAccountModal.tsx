@@ -34,6 +34,7 @@ export interface WalletTransaction {
   txRef?: string;
   submittedTxId?: string;
   submittedPhone?: string;
+  submittedScreenshot?: string;
   verifiedAt?: string;
 }
 

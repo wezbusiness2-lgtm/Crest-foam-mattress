@@ -5,11 +5,13 @@ import path from 'node:path';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import {
+  DAILY_L1_SPRINT_CONFIG,
   FUNDING_CONSTANTS,
+  TEAM_REWARD_MILESTONES,
   VIP_PLANS,
   formatUGX,
 } from './src/data/crestPlans.ts';
-import type { VipPlan } from './src/data/crestPlans.ts';
+import type { TeamRewardMilestone, VipPlan } from './src/data/crestPlans.ts';
 
 interface ServerInvestment {
   id: string;
@@ -37,6 +39,7 @@ interface ServerTransaction {
   verifiedAt?: string;
   submittedTxId?: string;
   submittedPhone?: string;
+  submittedScreenshot?: string;
 }
 
 interface ServerReferral {
@@ -78,6 +81,10 @@ interface InvestorAccount {
   activeInvestments: ServerInvestment[];
   referrals: ServerReferral[];
   transactions: ServerTransaction[];
+  claimedMilestoneIds?: string[];
+  l1SprintWindowStartMs?: number;
+  l1SprintActiveKeys?: string[];
+  l1SprintAwardedForWindowStartMs?: number;
 }
 
 interface PendingPayment {
@@ -89,6 +96,7 @@ interface PendingPayment {
   mode: 'live' | 'crest_pay';
   checkoutUrl: string | null;
   status: 'pending' | 'settled' | 'failed';
+  pinConfirmed?: boolean;
   createdAt: string;
 }
 
@@ -116,6 +124,14 @@ const OBPAY_BASE_URL = resolveObPayBaseUrl(process.env.OBPAY_BASE_URL);
 const accountsById = new Map<string, InvestorAccount>();
 const accountIdByPhone = new Map<string, string>();
 const pendingPayments = new Map<string, PendingPayment>();
+let obPaySubMerchantId = '';
+
+function getEffectiveSubMerchantId(): string | undefined {
+  const envVal = process.env.OBPAY_SUB_MERCHANT_ID?.trim();
+  if (envVal) return envVal;
+  const saved = obPaySubMerchantId.trim();
+  return saved || undefined;
+}
 
 const STORE_FILE_PATH =
   process.env.CREST_STORE_PATH?.trim() ||
@@ -130,6 +146,7 @@ function saveStore(): void {
     const payload = {
       accounts: [...accountsById.values()],
       pendingPayments: [...pendingPayments.values()],
+      obPaySubMerchantId,
     };
     const tmpPath = `${STORE_FILE_PATH}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(payload), 'utf8');
@@ -147,7 +164,11 @@ function loadStore(): void {
     const parsed = JSON.parse(raw) as {
       accounts?: InvestorAccount[];
       pendingPayments?: PendingPayment[];
+      obPaySubMerchantId?: string;
     };
+    if (typeof parsed.obPaySubMerchantId === 'string') {
+      obPaySubMerchantId = parsed.obPaySubMerchantId.trim();
+    }
     if (Array.isArray(parsed.accounts)) {
       for (const acct of parsed.accounts) {
         if (!acct || typeof acct.id !== 'string' || typeof acct.phone !== 'string') continue;
@@ -240,7 +261,124 @@ function normalizePhoneKey(raw: string): string {
   return msisdn ?? raw.replace(/[\s()-]+/g, '').replace(/^\+/, '');
 }
 
+function computeTeamInvestmentTotal(account: InvestorAccount): number {
+  let total = 0;
+  const countedAccountIds = new Set<string>();
+  for (const ref of account.referrals) {
+    if (ref.referredAccountId) {
+      if (countedAccountIds.has(ref.referredAccountId)) continue;
+      countedAccountIds.add(ref.referredAccountId);
+      const downline = accountsById.get(ref.referredAccountId);
+      if (downline) {
+        total += Math.max(0, downline.totalInvested);
+        continue;
+      }
+    }
+    if (ref.commissionEarned > 0) {
+      const rate =
+        ref.level === 1
+          ? FUNDING_CONSTANTS.level1CommissionRate
+          : ref.level === 2
+          ? FUNDING_CONSTANTS.level2CommissionRate
+          : FUNDING_CONSTANTS.level3CommissionRate;
+      if (rate > 0) {
+        total += Math.round(ref.commissionEarned / rate);
+      }
+    }
+  }
+  return total;
+}
+
+function awardTeamMilestonesIfEligible(account: InvestorAccount): TeamRewardMilestone[] {
+  if (account.role === 'admin') return [];
+  const teamInvestmentTotal = computeTeamInvestmentTotal(account);
+  if (!Array.isArray(account.claimedMilestoneIds)) {
+    account.claimedMilestoneIds = [];
+  }
+  const unlocked: TeamRewardMilestone[] = [];
+  for (const milestone of TEAM_REWARD_MILESTONES) {
+    if (
+      teamInvestmentTotal >= milestone.targetTeamInvestment &&
+      !account.claimedMilestoneIds.includes(milestone.id)
+    ) {
+      account.claimedMilestoneIds.push(milestone.id);
+      account.balance += milestone.rewardAmount;
+      account.transactions.unshift({
+        id: `tx-ms-${milestone.step}-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        type: 'bonus',
+        label: `Team Rewards ${milestone.label} (${formatUGX(milestone.targetTeamInvestment)} Team Investment)`,
+        amount: milestone.rewardAmount,
+        timestamp: `Today · ${nowLabel()}`,
+        channel: 'Team Rewards Auto-Claim',
+        status: 'Auto-Credited',
+        verificationState: 'verified',
+      });
+      unlocked.push(milestone);
+    }
+  }
+  return unlocked;
+}
+
+function syncL1SprintWindow(account: InvestorAccount, now = Date.now()): boolean {
+  if (account.role === 'admin') return false;
+  let changed = false;
+  if (
+    typeof account.l1SprintWindowStartMs !== 'number' ||
+    !Number.isFinite(account.l1SprintWindowStartMs) ||
+    now - account.l1SprintWindowStartMs >= DAILY_L1_SPRINT_CONFIG.windowMs
+  ) {
+    account.l1SprintWindowStartMs = now;
+    account.l1SprintActiveKeys = [];
+    account.l1SprintAwardedForWindowStartMs = undefined;
+    changed = true;
+  } else if (!Array.isArray(account.l1SprintActiveKeys)) {
+    account.l1SprintActiveKeys = [];
+    changed = true;
+  }
+  return changed;
+}
+
+function recordActiveL1SprintForSponsor(
+  sponsor: InvestorAccount,
+  activeMemberKey: string,
+  now = Date.now()
+): boolean {
+  if (sponsor.role === 'admin') return false;
+  syncL1SprintWindow(sponsor, now);
+  if (!Array.isArray(sponsor.l1SprintActiveKeys)) {
+    sponsor.l1SprintActiveKeys = [];
+  }
+  if (!sponsor.l1SprintActiveKeys.includes(activeMemberKey)) {
+    sponsor.l1SprintActiveKeys.push(activeMemberKey);
+  }
+  if (
+    sponsor.l1SprintActiveKeys.length >= DAILY_L1_SPRINT_CONFIG.targetActiveL1 &&
+    sponsor.l1SprintAwardedForWindowStartMs !== sponsor.l1SprintWindowStartMs
+  ) {
+    sponsor.l1SprintAwardedForWindowStartMs = sponsor.l1SprintWindowStartMs;
+    sponsor.balance += DAILY_L1_SPRINT_CONFIG.rewardAmount;
+    sponsor.transactions.unshift({
+      id: `tx-l1sprint-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      type: 'bonus',
+      label: `24h Active L1 Challenge Bonus (${DAILY_L1_SPRINT_CONFIG.targetActiveL1} Active Level 1)`,
+      amount: DAILY_L1_SPRINT_CONFIG.rewardAmount,
+      timestamp: `Today · ${nowLabel()}`,
+      channel: '24h L1 Auto-Claim',
+      status: 'Auto-Credited',
+      verificationState: 'verified',
+    });
+    return true;
+  }
+  return false;
+}
+
 function serializeAccount(account: InvestorAccount) {
+  syncL1SprintWindow(account);
+  const activeL1Count = Math.min(
+    DAILY_L1_SPRINT_CONFIG.targetActiveL1,
+    (account.l1SprintActiveKeys ?? []).length
+  );
+  const windowStart = account.l1SprintWindowStartMs ?? Date.now();
   return {
     id: account.id,
     role: account.role,
@@ -258,6 +396,18 @@ function serializeAccount(account: InvestorAccount) {
     activeInvestments: account.activeInvestments,
     referrals: account.referrals,
     transactions: account.transactions,
+    teamInvestmentTotal: computeTeamInvestmentTotal(account),
+    claimedMilestoneIds: account.claimedMilestoneIds ?? [],
+    dailyL1Sprint: {
+      activeCount: activeL1Count,
+      targetCount: DAILY_L1_SPRINT_CONFIG.targetActiveL1,
+      rewardAmount: DAILY_L1_SPRINT_CONFIG.rewardAmount,
+      rewardedThisCycle: Boolean(
+        account.l1SprintWindowStartMs &&
+          account.l1SprintAwardedForWindowStartMs === account.l1SprintWindowStartMs
+      ),
+      resetsAtMs: windowStart + DAILY_L1_SPRINT_CONFIG.windowMs,
+    },
   };
 }
 
@@ -325,11 +475,16 @@ function seedDefaultAccount(): InvestorAccount {
 
 function seedAdminAccount(): InvestorAccount {
   const adminPhone = process.env.ADMIN_PHONE?.trim() || '+256700000001';
-  const adminPassword = process.env.ADMIN_PASSWORD?.trim() || 'crest-admin-2026';
+  const configuredAdminPassword = process.env.ADMIN_PASSWORD?.trim();
+  const adminPassword = configuredAdminPassword || 'crest-admin-2026';
   const phoneKey = normalizePhoneKey(adminPhone);
   const existingId = accountIdByPhone.get(phoneKey);
   if (existingId && accountsById.has(existingId)) {
-    return accountsById.get(existingId)!;
+    const existing = accountsById.get(existingId)!;
+    if (configuredAdminPassword) {
+      existing.passwordHash = hashPassword(configuredAdminPassword);
+    }
+    return existing;
   }
   const id = 'acct-crest-admin';
   const account: InvestorAccount = {
@@ -408,23 +563,36 @@ function getSafeRedirectBase(req: Request): string {
   return `${proto}://${safeHost}`;
 }
 
+function sanitizeScreenshotDataUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length < 40 || trimmed.length > 2_500_000) return null;
+  if (!/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
 function markPendingDepositGatewayReceived(
   pending: PendingPayment,
-  referenceNote: string,
+  _referenceNote: string,
   submittedTxId?: string,
-  submittedPhone?: string
+  submittedPhone?: string,
+  submittedScreenshot?: string,
+  gatewayConfirmed = true
 ): InvestorAccount | null {
   const account = accountsById.get(pending.accountId);
   if (!account) return null;
 
   const existingTx = account.transactions.find((t) => t.txRef === pending.txRef);
   if (existingTx) {
-    existingTx.gatewayConfirmed = true;
+    existingTx.gatewayConfirmed = gatewayConfirmed;
     if (submittedTxId) existingTx.submittedTxId = submittedTxId;
     if (submittedPhone) existingTx.submittedPhone = submittedPhone;
-    const phonePart = existingTx.submittedPhone || pending.provider;
+    if (submittedScreenshot) existingTx.submittedScreenshot = submittedScreenshot;
+    const phonePart = existingTx.submittedPhone || account.phone;
     const refPart = existingTx.submittedTxId || pending.txRef;
-    existingTx.label = `Deposit via ${pending.provider} · No: ${phonePart} · Ref: ${refPart}`;
+    existingTx.label = `Deposit via ${pending.provider} · No: ${phonePart} · TxID: ${refPart}`;
     if (existingTx.verificationState === 'pending') {
       existingTx.status = 'Pending Admin Verification';
     }
@@ -432,16 +600,17 @@ function markPendingDepositGatewayReceived(
     account.transactions.unshift({
       id: `tx-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       type: 'deposit',
-      label: `Deposit via ${pending.provider} · No: ${submittedPhone || account.phone} · Ref: ${submittedTxId || pending.txRef}`,
+      label: `Deposit via ${pending.provider} · No: ${submittedPhone || account.phone} · TxID: ${submittedTxId || pending.txRef}`,
       amount: pending.amount,
       timestamp: `Today · ${nowLabel()}`,
       channel: pending.provider,
       status: 'Pending Admin Verification',
       verificationState: 'pending',
       txRef: pending.txRef,
-      gatewayConfirmed: true,
+      gatewayConfirmed,
       submittedTxId: submittedTxId || undefined,
       submittedPhone: submittedPhone || account.phone,
+      submittedScreenshot: submittedScreenshot || undefined,
     });
   }
   return account;
@@ -506,7 +675,12 @@ async function verifyObPayTransaction(
     }
 
     if (
-      (txStatus !== 'successful' && txStatus !== 'success' && txStatus !== 'completed') ||
+      (txStatus !== 'successful' &&
+        txStatus !== 'success' &&
+        txStatus !== 'completed' &&
+        txStatus !== 'paid' &&
+        txStatus !== 'settled' &&
+        txStatus !== 'approved') ||
       txCurrency !== 'UGX' ||
       txAmount < expectedAmount
     ) {
@@ -528,7 +702,7 @@ export async function createApiApp() {
   app.set('trust proxy', 1);
   app.use(
     express.json({
-      limit: '1mb',
+      limit: '4mb',
       verify: (req, _res, buf) => {
         (req as RawBodyRequest).rawBody = buf.toString('utf8');
       },
@@ -661,6 +835,11 @@ export async function createApiApp() {
     if (!account) {
       res.status(404).json({ error: 'Account not found.' });
       return;
+    }
+    const sprintReset = syncL1SprintWindow(account);
+    const unlocked = awardTeamMilestonesIfEligible(account);
+    if (sprintReset || unlocked.length > 0) {
+      saveStore();
     }
     res.json({ account: serializeAccount(account) });
   });
@@ -856,6 +1035,10 @@ export async function createApiApp() {
         verificationState: 'verified',
         referralId: refEntry.id,
       });
+      if (tier.level === 1) {
+        recordActiveL1SprintForSponsor(sponsor, account.id);
+      }
+      awardTeamMilestonesIfEligible(sponsor);
       sponsorId = sponsor.referredByAccountId;
     }
 
@@ -930,7 +1113,15 @@ export async function createApiApp() {
       verificationState: 'verified',
       referralId: refId,
     });
-    res.json({ account: serializeAccount(account), earned, pendingVerification: false });
+    const sprintBonusAwarded = recordActiveL1SprintForSponsor(account, refId);
+    const unlockedMilestones = awardTeamMilestonesIfEligible(account);
+    res.json({
+      account: serializeAccount(account),
+      earned,
+      sprintBonusAwarded,
+      unlockedMilestones,
+      pendingVerification: false,
+    });
   });
 
   // Payment Gateway Status (never exposes secret keys)
@@ -955,6 +1146,7 @@ export async function createApiApp() {
     if (pending.mode === 'live' && pending.status === 'pending') {
       const check = await verifyObPayTransaction(pending.txRef, pending.amount);
       if (check.verified) {
+        pending.pinConfirmed = true;
         markPendingDepositGatewayReceived(pending, `OBPay #${pending.txRef}`);
       }
     }
@@ -1054,6 +1246,66 @@ export async function createApiApp() {
     if (apiKey) {
       try {
         const redirectBase = getSafeRedirectBase(req);
+        const discoverSubMerchantCandidates = async (): Promise<string[]> => {
+          const candidates: string[] = [];
+          const collectCandidate = (val: unknown) => {
+            if (typeof val === 'string' && val.trim() && !candidates.includes(val.trim())) {
+              candidates.push(val.trim());
+            }
+          };
+          for (const endpoint of ['/sub-merchants', '/account']) {
+            try {
+              const lookupRes = await fetch(`${OBPAY_BASE_URL}${endpoint}`, {
+                method: 'GET',
+                headers: {
+                  Authorization: `Bearer ${apiKey}`,
+                  'Content-Type': 'application/json',
+                },
+                signal: AbortSignal.timeout(10000),
+              });
+              if (lookupRes.ok) {
+                const lookupJson = (await lookupRes.json()) as {
+                  sub_merchant_id?: string;
+                  merchant_id?: string;
+                  data?: {
+                    sub_merchant_id?: string;
+                    merchant_id?: string;
+                    id?: string;
+                    sub_merchants?: Array<{ merchant_id?: string; sub_merchant_id?: string; id?: string }>;
+                    items?: Array<{ merchant_id?: string; sub_merchant_id?: string; id?: string }>;
+                  };
+                  sub_merchants?: Array<{ merchant_id?: string; sub_merchant_id?: string; id?: string }>;
+                };
+                collectCandidate(lookupJson.sub_merchant_id);
+                collectCandidate(lookupJson.data?.sub_merchant_id);
+                const list = [
+                  ...(lookupJson.sub_merchants ?? []),
+                  ...(lookupJson.data?.sub_merchants ?? []),
+                  ...(lookupJson.data?.items ?? []),
+                ];
+                for (const item of list) {
+                  collectCandidate(item?.merchant_id);
+                  collectCandidate(item?.sub_merchant_id);
+                  collectCandidate(item?.id);
+                }
+                collectCandidate(lookupJson.data?.merchant_id);
+                collectCandidate(lookupJson.merchant_id);
+                collectCandidate(lookupJson.data?.id);
+              }
+            } catch {
+              // Ignore optional sub-merchant discovery errors
+            }
+          }
+          return candidates;
+        };
+
+        let effectiveSubMerchantId = getEffectiveSubMerchantId();
+        if (!effectiveSubMerchantId) {
+          const preDiscovered = await discoverSubMerchantCandidates();
+          if (preDiscovered.length > 0) {
+            effectiveSubMerchantId = preDiscovered[0];
+          }
+        }
         const collectPayload: Record<string, unknown> = {
           reference: txRef,
           amount,
@@ -1065,6 +1317,9 @@ export async function createApiApp() {
             ? `Crest Foam ${plan.level} (${plan.mattressLine})`
             : 'Crest Foam Wallet Deposit',
         };
+        if (effectiveSubMerchantId) {
+          collectPayload.sub_merchant_id = effectiveSubMerchantId;
+        }
         if (provider === 'Card / Bank') {
           collectPayload.payment_method = 'card';
           if (normalizedPhone) collectPayload.phone_number = customerPhone;
@@ -1072,18 +1327,7 @@ export async function createApiApp() {
           collectPayload.phone_number = customerPhone;
         }
 
-        const obPayResponse = await fetch(`${OBPAY_BASE_URL}/collect`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(collectPayload),
-          signal: AbortSignal.timeout(15000),
-        });
-
-        const rawText = await obPayResponse.text();
-        let obPayData: {
+        type ObPayCollectResponse = {
           success?: boolean;
           status?: string;
           message?: string;
@@ -1095,27 +1339,77 @@ export async function createApiApp() {
             message?: string;
             checkout_url?: string | null;
           };
-        } = {};
-        try {
-          obPayData = JSON.parse(rawText);
-        } catch {
-          console.error(
-            'OBPay non-JSON collect response:',
-            obPayResponse.status,
-            obPayResponse.headers.get('content-type')
-          );
+        };
+
+        const postCollect = async (payloadToSend: Record<string, unknown>) => {
+          const resp = await fetch(`${OBPAY_BASE_URL}/collect`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(payloadToSend),
+            signal: AbortSignal.timeout(15000),
+          });
+          const text = await resp.text();
+          let parsed: ObPayCollectResponse = {};
+          let validJson = true;
+          try {
+            parsed = JSON.parse(text);
+          } catch {
+            validJson = false;
+            console.error(
+              'OBPay non-JSON collect response:',
+              resp.status,
+              resp.headers.get('content-type')
+            );
+          }
+          return { resp, parsed, validJson };
+        };
+
+        let { resp: obPayResponse, parsed: obPayData, validJson } = await postCollect(collectPayload);
+        if (!validJson) {
           res.status(502).json({
-            error: 'Unexpected response from OBPay collection gateway.',
+            error: 'Unexpected response from OBPay Mobile Money gateway.',
           });
           return;
         }
 
+        const initialMsg = `${obPayData.error || ''} ${obPayData.message || ''}`.toLowerCase();
+        const needsSubMerchant =
+          initialMsg.includes('sub_merchant_id') ||
+          initialMsg.includes('sub-merchant') ||
+          initialMsg.includes('sub merchant');
+        if ((!obPayResponse.ok || obPayData.success === false) && needsSubMerchant) {
+          const candidates = await discoverSubMerchantCandidates();
+          for (const candidateId of candidates) {
+            if (candidateId === effectiveSubMerchantId) continue;
+            const retry = await postCollect({
+              ...collectPayload,
+              sub_merchant_id: candidateId,
+            });
+            if (retry.validJson && retry.resp.ok && retry.parsed.success !== false) {
+              obPayResponse = retry.resp;
+              obPayData = retry.parsed;
+              obPaySubMerchantId = candidateId;
+              saveStore();
+              break;
+            }
+          }
+        }
+        if (obPayResponse.ok && obPayData.success !== false && effectiveSubMerchantId && !obPaySubMerchantId) {
+          obPaySubMerchantId = effectiveSubMerchantId;
+          saveStore();
+        }
+
         if (!obPayResponse.ok || obPayData.success === false) {
+          const rawErr = obPayData.error || obPayData.message || '';
+          const friendlyError = rawErr.toLowerCase().includes('sub_merchant_id')
+            ? 'OBPay requires your Sub-Merchant ID (sub_merchant_id). Copy the merchant_id OBPay gave your sub-merchant in your OBPay Dashboard, then save it in Admin Dashboard -> OBPay Settings (or set OBPAY_SUB_MERCHANT_ID in Secrets).'
+            : rawErr ||
+              'OBPay could not send the Mobile Money PIN prompt. Check your number and try again.';
           res.status(obPayResponse.status >= 400 && obPayResponse.status < 500 ? 400 : 502).json({
-            error:
-              obPayData.error ||
-              obPayData.message ||
-              'OBPay could not initiate the collection request.',
+            error: friendlyError,
           });
           return;
         }
@@ -1136,6 +1430,7 @@ export async function createApiApp() {
           mode: 'live',
           checkoutUrl: safeUrl,
           status: 'pending',
+          pinConfirmed: false,
           createdAt: nowLabel(),
         };
         pendingPayments.set(txRef, pending);
@@ -1148,7 +1443,7 @@ export async function createApiApp() {
           amount,
           timestamp: `Today · ${nowLabel()}`,
           channel: provider,
-          status: 'Awaiting OBPay Confirmation',
+          status: 'Step 1 · Confirm Mobile Money PIN',
           verificationState: 'pending',
           txRef,
           submittedTxId,
@@ -1159,24 +1454,26 @@ export async function createApiApp() {
           txRef,
           amount,
           provider,
+          phone: customerPhone,
           mode: 'live',
           promptSent,
+          pinConfirmed: false,
           message:
             obPayData.data?.message ||
-            `OBPay prompt sent to ${customerPhone}. Approve the Mobile Money PIN prompt, then confirm for Admin verification.`,
+            `Mobile Money PIN prompt sent to ${customerPhone}. Confirm your PIN on your phone to unlock Step 2.`,
           checkoutUrl: safeUrl,
           account: serializeAccount(account),
         });
         return;
       } catch {
         res.status(502).json({
-          error: 'Network error reaching OBPay gateway. Try again shortly.',
+          error: 'Network error reaching OBPay to send Mobile Money PIN prompt. Try again shortly.',
         });
         return;
       }
     }
 
-    // Built-in Deposit Request queued for Admin verification (no Transaction ID required)
+    // Step 1 Deposit Initiated (offline/sandbox mode without OBPay key) -> PIN confirmation required before Step 2
     const redirectBase = getSafeRedirectBase(req);
     const obPayLink = `${redirectBase}/?pay=${encodeURIComponent(txRef)}`;
     const pending: PendingPayment = {
@@ -1188,6 +1485,7 @@ export async function createApiApp() {
       mode: 'crest_pay',
       checkoutUrl: obPayLink,
       status: 'pending',
+      pinConfirmed: false,
       createdAt: nowLabel(),
     };
     pendingPayments.set(txRef, pending);
@@ -1199,7 +1497,7 @@ export async function createApiApp() {
       amount,
       timestamp: `Today · ${nowLabel()}`,
       channel: provider,
-      status: 'Pending Admin Verification',
+      status: 'Step 1 · Confirm Mobile Money PIN',
       verificationState: 'pending',
       txRef,
       submittedTxId,
@@ -1210,25 +1508,108 @@ export async function createApiApp() {
       txRef,
       amount,
       provider,
+      phone: customerPhone,
       mode: 'crest_pay',
+      pinConfirmed: false,
       checkoutUrl: obPayLink,
-      message: `Deposit (${formatUGX(amount)}) submitted with number ${customerPhone}. Waiting for Admin verification.`,
+      message: `Confirm your Mobile Money PIN for ${formatUGX(amount)} (${customerPhone}) to continue to Step 2.`,
       account: serializeAccount(account),
     });
   });
 
-  // Record gateway confirmation & notify user that Admin verification is required
-  app.post('/api/payments/verify', requireAuth, requireInvestor, async (req: AuthenticatedRequest, res: Response) => {
+  // Step 1B Gate: Verify Mobile Money PIN confirmation before unlocking Step 2
+  app.post('/api/payments/confirm-pin', requireAuth, requireInvestor, async (req: AuthenticatedRequest, res: Response) => {
     const body = (req.body ?? {}) as {
       txRef?: string;
-      transactionId?: string;
-      payerPhone?: string;
+      pinConfirmed?: boolean;
     };
     const txRef = typeof body.txRef === 'string' ? body.txRef.trim() : '';
     const pending = pendingPayments.get(txRef);
 
     if (!pending || pending.accountId !== req.accountId) {
-      res.status(404).json({ error: 'Payment reference not found for this account.' });
+      res.status(404).json({ error: 'Deposit session not found for this account. Start at Step 1 again.' });
+      return;
+    }
+
+    const account = accountsById.get(pending.accountId);
+    if (!account) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+
+    if (pending.status === 'settled' || pending.pinConfirmed) {
+      res.json({
+        confirmed: true,
+        txRef: pending.txRef,
+        gatewayConfirmed: pending.mode === 'live',
+        account: serializeAccount(account),
+        message: 'Mobile Money PIN confirmed. Continue to Step 2.',
+      });
+      return;
+    }
+
+    if (pending.mode === 'live') {
+      const gatewayResult = await verifyObPayTransaction(pending.txRef, pending.amount);
+      if (!gatewayResult.verified) {
+        res.status(400).json({
+          confirmed: false,
+          error:
+            gatewayResult.reason ||
+            'Mobile Money PIN has not been confirmed yet. Enter your MoMo PIN on your phone, then check again.',
+        });
+        return;
+      }
+      pending.pinConfirmed = true;
+      const txRecord = account.transactions.find((t) => t.txRef === pending.txRef);
+      if (txRecord) {
+        txRecord.gatewayConfirmed = true;
+        txRecord.status = 'PIN Confirmed · Submit Step 2 Proof';
+      }
+      res.json({
+        confirmed: true,
+        txRef: pending.txRef,
+        gatewayConfirmed: true,
+        account: serializeAccount(account),
+        message: 'Mobile Money PIN confirmed! Now enter your Transaction ID, number, and screenshot in Step 2.',
+      });
+      return;
+    }
+
+    if (body.pinConfirmed !== true) {
+      res.status(400).json({
+        confirmed: false,
+        error: 'Confirm that you entered your Mobile Money PIN before continuing to Step 2.',
+      });
+      return;
+    }
+
+    pending.pinConfirmed = true;
+    const txRecord = account.transactions.find((t) => t.txRef === pending.txRef);
+    if (txRecord) {
+      txRecord.status = 'PIN Confirmed · Submit Step 2 Proof';
+    }
+    res.json({
+      confirmed: true,
+      txRef: pending.txRef,
+      gatewayConfirmed: false,
+      account: serializeAccount(account),
+      message: 'Mobile Money PIN confirmed! Now enter your Transaction ID, number, and screenshot in Step 2.',
+    });
+  });
+
+  // Step 2: Submit Transaction ID, Phone Number, and Screenshot for Admin approval
+  app.post('/api/payments/verify', requireAuth, requireInvestor, async (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body ?? {}) as {
+      txRef?: string;
+      transactionId?: string;
+      payerPhone?: string;
+      screenshotDataUrl?: string;
+    };
+    const txRef = typeof body.txRef === 'string' ? body.txRef.trim() : '';
+    const pending = pendingPayments.get(txRef);
+
+    if (!pending || pending.accountId !== req.accountId) {
+      res.status(404).json({ error: 'Deposit session not found for this account. Start at Step 1 again.' });
       return;
     }
 
@@ -1242,84 +1623,76 @@ export async function createApiApp() {
       return;
     }
 
-    const rawTxId = typeof body.transactionId === 'string' ? body.transactionId.trim() : '';
-    if (rawTxId.length > 0) {
-      if (rawTxId.length < 4 || rawTxId.length > 80 || !/^[a-zA-Z0-9._:/-]+$/.test(rawTxId)) {
-        res.status(400).json({ error: 'Enter a valid Transaction ID / Reference Number (4–80 characters).' });
-        return;
-      }
-      if (isDuplicateSubmittedTxId(rawTxId, pending.txRef)) {
-        res.status(409).json({
-          error: 'This Transaction ID has already been submitted on another deposit.',
-        });
-        return;
+    if (!pending.pinConfirmed && pending.mode === 'live') {
+      const quickCheck = await verifyObPayTransaction(pending.txRef, pending.amount);
+      if (quickCheck.verified) {
+        pending.pinConfirmed = true;
       }
     }
-    const cleanTxId = rawTxId || undefined;
+
+    if (!pending.pinConfirmed) {
+      res.status(403).json({
+        error: 'Confirm your Mobile Money PIN prompt first before continuing to Step 2.',
+      });
+      return;
+    }
+
+    const rawTxId = typeof body.transactionId === 'string' ? body.transactionId.trim() : '';
+    if (rawTxId.length < 4 || rawTxId.length > 80 || !/^[a-zA-Z0-9._:/-]+$/.test(rawTxId)) {
+      res.status(400).json({ error: 'Enter a valid Transaction ID (4–80 letters/numbers).' });
+      return;
+    }
+    if (isDuplicateSubmittedTxId(rawTxId, pending.txRef)) {
+      res.status(409).json({
+        error: 'This Transaction ID has already been submitted on another deposit.',
+      });
+      return;
+    }
 
     const rawPhone = typeof body.payerPhone === 'string' ? body.payerPhone.trim() : '';
     const normalizedPhone = rawPhone ? normalizeUgandaMsisdn(rawPhone) : null;
-    if (rawPhone && pending.provider !== 'Card / Bank' && !normalizedPhone) {
+    if (!rawPhone || (pending.provider !== 'Card / Bank' && !normalizedPhone) || (pending.provider === 'Card / Bank' && rawPhone.length < 6)) {
       res.status(400).json({
-        error: 'Enter a valid Ugandan Mobile Money number (e.g., 0772000111).',
+        error: 'Enter a valid Mobile Money phone number (e.g., 0772000111).',
       });
       return;
     }
-    const cleanPhone = normalizedPhone || (rawPhone.length >= 6 ? rawPhone : undefined);
+    const cleanPhone = normalizedPhone || rawPhone.replace(/\s+/g, '');
 
-    if (pending.mode === 'live') {
-      let gatewayResult = await verifyObPayTransaction(pending.txRef, pending.amount);
-      if (!gatewayResult.verified && cleanTxId) {
-        gatewayResult = await verifyObPayTransaction(cleanTxId, pending.amount);
-      }
-      if (!gatewayResult.verified) {
-        res.status(400).json({
-          error:
-            gatewayResult.reason ||
-            'Payment is still awaiting OBPay confirmation. Approve the Mobile Money PIN prompt on your phone, then check again.',
-        });
-        return;
-      }
-      const updated = markPendingDepositGatewayReceived(
-        pending,
-        `OBPay #${pending.txRef}`,
-        cleanTxId,
-        cleanPhone
-      );
-      if (updated) {
-        const txRecord = updated.transactions.find((t) => t.txRef === pending.txRef);
-        if (txRecord) {
-          txRecord.gatewayConfirmed = true;
-          txRecord.status = 'Pending Admin Verification';
-        }
-      }
-      res.json({
-        pendingAdminVerification: true,
-        gatewayConfirmed: true,
-        account: serializeAccount(updated!),
-        txRef: pending.txRef,
-        message: 'OBPay confirmed your payment. Awaiting Admin approval to credit your wallet.',
+    const cleanScreenshot = sanitizeScreenshotDataUrl(body.screenshotDataUrl);
+    if (!cleanScreenshot) {
+      res.status(400).json({
+        error: 'Upload a valid payment screenshot image (PNG, JPG, or WebP, max 2 MB).',
       });
       return;
+    }
+
+    let gatewayConfirmed = Boolean(pending.pinConfirmed && pending.mode === 'live');
+    if (pending.mode === 'live' && !gatewayConfirmed) {
+      let gatewayResult = await verifyObPayTransaction(pending.txRef, pending.amount);
+      if (!gatewayResult.verified) {
+        gatewayResult = await verifyObPayTransaction(rawTxId, pending.amount);
+      }
+      gatewayConfirmed = gatewayResult.verified;
     }
 
     const updated = markPendingDepositGatewayReceived(
       pending,
-      cleanPhone || pending.txRef,
-      cleanTxId,
-      cleanPhone
+      rawTxId,
+      rawTxId,
+      cleanPhone,
+      cleanScreenshot,
+      gatewayConfirmed
     );
-    if (updated) {
-      const txRecord = updated.transactions.find((t) => t.txRef === pending.txRef);
-      if (txRecord) {
-        txRecord.gatewayConfirmed = false;
-      }
-    }
+
     res.json({
       pendingAdminVerification: true,
+      gatewayConfirmed,
       account: serializeAccount(updated!),
       txRef: pending.txRef,
-      message: 'Deposit submitted for Admin verification. Your balance will update once approved.',
+      message: gatewayConfirmed
+        ? 'OBPay & payment screenshot submitted. Awaiting Admin approval to credit your wallet.'
+        : 'Transaction ID, number, and screenshot submitted for Admin approval.',
     });
   });
 
@@ -1389,6 +1762,7 @@ export async function createApiApp() {
     ) {
       const verification = await verifyObPayTransaction(pending.txRef, pending.amount);
       if (verification.verified) {
+        pending.pinConfirmed = true;
         markPendingDepositGatewayReceived(pending, `OBPay Webhook #${pending.txRef}`);
       }
     }
@@ -1494,6 +1868,7 @@ export async function createApiApp() {
       channel?: string;
       submittedTxId?: string;
       submittedPhone?: string;
+      submittedScreenshot?: string;
       timestamp: string;
       status: string;
       verificationState: 'pending' | 'verified' | 'rejected';
@@ -1533,6 +1908,7 @@ export async function createApiApp() {
           channel: tx.channel,
           submittedTxId: tx.type === 'withdraw' ? undefined : tx.submittedTxId || tx.txRef,
           submittedPhone: tx.submittedPhone || tx.payoutPhone || inv.phone,
+          submittedScreenshot: tx.submittedScreenshot,
           timestamp: tx.timestamp,
           status: tx.status || 'Verified by Admin',
           verificationState: tx.verificationState ?? 'verified',
@@ -1607,6 +1983,7 @@ export async function createApiApp() {
           channel: tx.channel,
           submittedTxId: tx.type === 'withdraw' ? undefined : tx.submittedTxId || tx.txRef,
           submittedPhone: tx.submittedPhone || tx.payoutPhone || adminAccount.phone,
+          submittedScreenshot: tx.submittedScreenshot,
           timestamp: tx.timestamp,
           status: tx.status || 'Verified by Admin',
           verificationState: tx.verificationState ?? 'verified',
@@ -1641,11 +2018,112 @@ export async function createApiApp() {
         referrals: adminAccount?.referrals ?? [],
         referralEarnings: adminAccount?.referralEarnings ?? 0,
       },
+      obpayConfig: {
+        gatewayConfigured: Boolean(process.env.OBPAY_API_KEY?.trim()),
+        subMerchantId: getEffectiveSubMerchantId() ?? '',
+        source: process.env.OBPAY_SUB_MERCHANT_ID?.trim()
+          ? 'env'
+          : obPaySubMerchantId
+          ? 'admin'
+          : 'none',
+      },
     };
   }
 
   app.get('/api/admin/overview', requireAuth, requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
     res.json(computeAdminSummary());
+  });
+
+  app.post('/api/admin/obpay-config', requireAuth, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body ?? {}) as { subMerchantId?: string };
+    const cleanId = typeof body.subMerchantId === 'string' ? body.subMerchantId.trim() : '';
+    if (cleanId && !/^[a-zA-Z0-9._-]{2,80}$/.test(cleanId)) {
+      res.status(400).json({
+        error: 'Enter a valid OBPay Sub-Merchant ID (2–80 letters, numbers, dots, underscores, or hyphens).',
+      });
+      return;
+    }
+    obPaySubMerchantId = cleanId;
+    saveStore();
+    res.json({
+      ...computeAdminSummary(),
+      message: cleanId
+        ? `OBPay Sub-Merchant ID (${cleanId}) saved for MoMo collections and payouts.`
+        : 'Saved Admin Sub-Merchant ID cleared.',
+    });
+  });
+
+  app.post('/api/admin/obpay-detect', requireAuth, requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
+    const apiKey = process.env.OBPAY_API_KEY?.trim();
+    if (!apiKey) {
+      res.status(400).json({ error: 'OBPAY_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    const candidates: string[] = [];
+    const collectId = (val: unknown) => {
+      if (typeof val === 'string' && val.trim() && !candidates.includes(val.trim())) {
+        candidates.push(val.trim());
+      }
+    };
+
+    let accountSummary: Record<string, unknown> | null = null;
+    for (const endpoint of ['/sub-merchants', '/account']) {
+      try {
+        const resp = await fetch(`${OBPAY_BASE_URL}${endpoint}`, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!resp.ok) continue;
+        const json = (await resp.json()) as Record<string, unknown>;
+        if (endpoint === '/account') {
+          const dataObj = (json.data && typeof json.data === 'object' ? json.data : json) as Record<string, unknown>;
+          accountSummary = {
+            merchant_id: dataObj.merchant_id ?? dataObj.id ?? null,
+            business_name: dataObj.business_name ?? dataObj.name ?? null,
+            account_type: dataObj.account_type ?? dataObj.type ?? null,
+          };
+        }
+        const dataObj = (json.data && typeof json.data === 'object' ? json.data : json) as Record<string, unknown>;
+        collectId(dataObj.sub_merchant_id);
+        const rawList = [
+          ...(Array.isArray(json.sub_merchants) ? json.sub_merchants : []),
+          ...(Array.isArray(dataObj.sub_merchants) ? dataObj.sub_merchants : []),
+          ...(Array.isArray(dataObj.items) ? dataObj.items : []),
+        ];
+        for (const item of rawList) {
+          if (item && typeof item === 'object') {
+            const rec = item as Record<string, unknown>;
+            collectId(rec.merchant_id);
+            collectId(rec.sub_merchant_id);
+            collectId(rec.id);
+          }
+        }
+        collectId(dataObj.merchant_id);
+        collectId(dataObj.id);
+      } catch {
+        // Ignore single endpoint error
+      }
+    }
+
+    if (candidates.length > 0 && !getEffectiveSubMerchantId()) {
+      obPaySubMerchantId = candidates[0];
+      saveStore();
+    }
+
+    res.json({
+      ...computeAdminSummary(),
+      candidates,
+      accountSummary,
+      message:
+        candidates.length > 0
+          ? `Detected OBPay ID: ${candidates[0]}${candidates.length > 1 ? ` (+${candidates.length - 1} more)` : ''}.`
+          : 'OBPay did not list a sub_merchant_id via API. Copy it from your sub-account Business Account or switch to a Standard Business API key in OBPay.',
+    });
   });
 
   app.post(
@@ -1745,21 +2223,26 @@ export async function createApiApp() {
               }
 
               const payoutRef = `OBP-PAY-${Date.now().toString(36).toUpperCase()}`;
+              const activeSubMerchantId = getEffectiveSubMerchantId();
+              const payoutBody: Record<string, unknown> = {
+                amount: netAmount,
+                currency: 'UGX',
+                phone_number: payoutPhone,
+                customer_name: registeredName,
+                reference: payoutRef,
+                callback_url: `${redirectBase}/api/payments/webhook`,
+                description: 'Crest Foam Verified Yield Payout',
+              };
+              if (activeSubMerchantId) {
+                payoutBody.sub_merchant_id = activeSubMerchantId;
+              }
               const payoutRes = await fetch(`${OBPAY_BASE_URL}/payouts`, {
                 method: 'POST',
                 headers: {
                   Authorization: `Bearer ${apiKey}`,
                   'Content-Type': 'application/json',
                 },
-                body: JSON.stringify({
-                  amount: netAmount,
-                  currency: 'UGX',
-                  phone_number: payoutPhone,
-                  customer_name: registeredName,
-                  reference: payoutRef,
-                  callback_url: `${redirectBase}/api/payments/webhook`,
-                  description: 'Crest Foam Verified Yield Payout',
-                }),
+                body: JSON.stringify(payoutBody),
                 signal: AbortSignal.timeout(15000),
               });
               const payoutText = await payoutRes.text();

@@ -1,14 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowDownToLine,
+  ArrowLeft,
   ArrowUpFromLine,
   CheckCircle2,
   Clock,
   ExternalLink,
+  Hash,
+  ImagePlus,
+  KeyRound,
   Link2,
   Lock,
   ShieldCheck,
   Smartphone,
+  Upload,
   UserRound,
   X,
 } from 'lucide-react';
@@ -21,10 +26,23 @@ export interface GeneratedPaymentLink {
   txRef: string;
   amount: number;
   provider: PaymentChannel;
+  phone?: string;
+  mode: 'live' | 'crest_pay';
+  promptSent?: boolean;
+  pinConfirmed?: boolean;
+  message?: string;
+  checkoutUrl: string;
+}
+
+interface DepositSessionInfo {
+  txRef: string;
+  amount: number;
+  provider: PaymentChannel;
+  phone: string;
+  checkoutUrl: string;
   mode: 'live' | 'crest_pay';
   promptSent?: boolean;
   message?: string;
-  checkoutUrl: string;
 }
 
 interface TransactionModalProps {
@@ -46,10 +64,16 @@ interface TransactionModalProps {
     phone?: string,
     transactionId?: string
   ) => Promise<{ ok: boolean; data?: GeneratedPaymentLink; error?: string }>;
+  onConfirmDepositPin: (
+    txRef: string,
+    pinConfirmed?: boolean,
+    silent?: boolean
+  ) => Promise<{ ok: boolean; confirmed?: boolean; message?: string }>;
   onVerifyPayment: (
     txRef: string,
     transactionId?: string,
-    payerPhone?: string
+    payerPhone?: string,
+    screenshotDataUrl?: string
   ) => Promise<{ ok: boolean; message: string }>;
   onBindWithdrawAccount: (payload: {
     provider: 'MTN MoMo' | 'Airtel Money';
@@ -57,6 +81,71 @@ interface TransactionModalProps {
     phone: string;
   }) => Promise<{ ok: boolean; message: string }>;
   onWithdraw: (amount: number) => Promise<{ ok: boolean; message: string }>;
+}
+
+const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
+const SAFE_DATA_URL_REGEX = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/;
+
+async function compressScreenshotToDataUrl(file: File): Promise<string> {
+  if (!ALLOWED_IMAGE_TYPES.has(file.type.toLowerCase())) {
+    throw new Error('Please upload a PNG, JPG, or WebP screenshot image.');
+  }
+  if (file.size > 12 * 1024 * 1024) {
+    throw new Error('Screenshot file is too large (max 12 MB).');
+  }
+
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Could not read the selected image.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('Could not read the selected image.'));
+    reader.readAsDataURL(file);
+  });
+
+  if (typeof document === 'undefined') {
+    if (!SAFE_DATA_URL_REGEX.test(rawDataUrl)) {
+      throw new Error('Unsupported image format.');
+    }
+    return rawDataUrl;
+  }
+
+  return new Promise<string>((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 1000;
+      const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+      const targetW = Math.max(1, Math.round(img.width * scale));
+      const targetH = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        if (SAFE_DATA_URL_REGEX.test(rawDataUrl) && rawDataUrl.length <= 2_400_000) {
+          resolve(rawDataUrl);
+        } else {
+          reject(new Error('Unable to process screenshot image.'));
+        }
+        return;
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, targetW, targetH);
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+      const compressed = canvas.toDataURL('image/jpeg', 0.82);
+      if (!SAFE_DATA_URL_REGEX.test(compressed) || compressed.length > 2_400_000) {
+        reject(new Error('Screenshot could not be compressed safely. Try a smaller image.'));
+        return;
+      }
+      resolve(compressed);
+    };
+    img.onerror = () => reject(new Error('Invalid or unreadable screenshot image.'));
+    img.src = rawDataUrl;
+  });
 }
 
 export function TransactionModal({
@@ -72,6 +161,7 @@ export function TransactionModal({
   onExplorePlans,
   onClose,
   onCreatePaymentLink,
+  onConfirmDepositPin,
   onVerifyPayment,
   onBindWithdrawAccount,
   onWithdraw,
@@ -81,6 +171,19 @@ export function TransactionModal({
   const [amountInput, setAmountInput] = useState(mode === 'deposit' ? '20000' : '5000');
   const [payerPhone, setPayerPhone] = useState(defaultPhone);
 
+  // Step 1B: Waiting for Mobile Money PIN confirmation before unlocking Step 2
+  const [pinWaitSession, setPinWaitSession] = useState<DepositSessionInfo | null>(null);
+  const [manualPinChecked, setManualPinChecked] = useState(false);
+  const [isCheckingPin, setIsCheckingPin] = useState(false);
+
+  // Step 2 deposit proof state (unlocked ONLY after PIN confirmed)
+  const [step2Session, setStep2Session] = useState<DepositSessionInfo | null>(null);
+  const [step2TxId, setStep2TxId] = useState('');
+  const [step2Phone, setStep2Phone] = useState(defaultPhone);
+  const [step2Screenshot, setStep2Screenshot] = useState('');
+  const [step2ScreenshotName, setStep2ScreenshotName] = useState('');
+  const [isProcessingImage, setIsProcessingImage] = useState(false);
+
   // Inline Bind Withdraw Account state (when investor has not bound yet)
   const [bindProvider, setBindProvider] = useState<'MTN MoMo' | 'Airtel Money'>('MTN MoMo');
   const [bindAccountName, setBindAccountName] = useState(defaultName);
@@ -88,15 +191,6 @@ export function TransactionModal({
   const [isBinding, setIsBinding] = useState(false);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [liveGatewaySession, setLiveGatewaySession] = useState<{
-    txRef: string;
-    amount: number;
-    provider: PaymentChannel;
-    phone: string;
-    checkoutUrl: string;
-    promptSent?: boolean;
-    message?: string;
-  } | null>(null);
   const [submittedRequest, setSubmittedRequest] = useState<{
     kind: 'deposit' | 'withdraw';
     amount: number;
@@ -104,6 +198,8 @@ export function TransactionModal({
     accountName?: string;
     phone: string;
     txRef?: string;
+    transactionId?: string;
+    screenshotDataUrl?: string;
     checkoutUrl?: string;
     mode?: 'live' | 'crest_pay';
   } | null>(null);
@@ -114,14 +210,52 @@ export function TransactionModal({
       setActiveMode(mode);
       setAmountInput(mode === 'deposit' ? '20000' : '5000');
       setPayerPhone(defaultPhone);
+      setPinWaitSession(null);
+      setManualPinChecked(false);
+      setIsCheckingPin(false);
+      setStep2Session(null);
+      setStep2TxId('');
+      setStep2Phone(defaultPhone);
+      setStep2Screenshot('');
+      setStep2ScreenshotName('');
       setBindProvider(boundWithdrawAccount?.provider ?? 'MTN MoMo');
       setBindAccountName(boundWithdrawAccount?.accountName ?? defaultName);
       setBindPhone(boundWithdrawAccount?.phone ?? defaultPhone);
-      setLiveGatewaySession(null);
       setSubmittedRequest(null);
       setStatus(null);
     }
   }, [isOpen, mode, defaultName, defaultPhone, boundWithdrawAccount]);
+
+  // Auto-poll live OBPay gateway while waiting for Mobile Money PIN confirmation
+  useEffect(() => {
+    if (!isOpen || activeMode !== 'deposit' || !pinWaitSession || pinWaitSession.mode !== 'live') {
+      return;
+    }
+    let cancelled = false;
+    const intervalId = window.setInterval(async () => {
+      if (cancelled) return;
+      const res = await onConfirmDepositPin(pinWaitSession.txRef, undefined, true);
+      if (!cancelled && res.ok && res.confirmed) {
+        setStep2Session(pinWaitSession);
+        setStep2Phone(pinWaitSession.phone);
+        setStep2TxId('');
+        setStep2Screenshot('');
+        setStep2ScreenshotName('');
+        setPinWaitSession(null);
+        setStatus({
+          kind: 'success',
+          text:
+            res.message ||
+            'Mobile Money PIN confirmed! Enter your Transaction ID, number, and screenshot below.',
+        });
+      }
+    }, 4000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [isOpen, activeMode, pinWaitSession, onConfirmDepositPin]);
 
   if (!isOpen) return null;
 
@@ -164,16 +298,118 @@ export function TransactionModal({
     });
   };
 
-  const handleConfirmLiveGateway = async (e: React.FormEvent) => {
+  const handleConfirmPinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!liveGatewaySession) return;
+    if (!pinWaitSession) return;
     setStatus(null);
+
+    if (pinWaitSession.mode === 'crest_pay' && !manualPinChecked) {
+      setStatus({
+        kind: 'error',
+        text: 'Check the box confirming you entered your Mobile Money PIN before continuing to Step 2.',
+      });
+      return;
+    }
+
+    setIsCheckingPin(true);
+    const res = await onConfirmDepositPin(
+      pinWaitSession.txRef,
+      pinWaitSession.mode === 'crest_pay' ? manualPinChecked : undefined,
+      false
+    );
+    setIsCheckingPin(false);
+
+    if (!res.ok || !res.confirmed) {
+      setStatus({
+        kind: 'error',
+        text:
+          res.message ||
+          'Mobile Money PIN has not been confirmed yet. Enter your MoMo PIN on your phone, then try again.',
+      });
+      return;
+    }
+
+    setStep2Session(pinWaitSession);
+    setStep2Phone(pinWaitSession.phone);
+    setStep2TxId('');
+    setStep2Screenshot('');
+    setStep2ScreenshotName('');
+    setPinWaitSession(null);
+    setStatus({
+      kind: 'success',
+      text:
+        res.message ||
+        'Mobile Money PIN confirmed! Now submit your Transaction ID, number, and screenshot.',
+    });
+  };
+
+  const handleScreenshotChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setStatus(null);
+    setIsProcessingImage(true);
+    try {
+      const dataUrl = await compressScreenshotToDataUrl(file);
+      setStep2Screenshot(dataUrl);
+      setStep2ScreenshotName(file.name);
+    } catch (err) {
+      setStep2Screenshot('');
+      setStep2ScreenshotName('');
+      setStatus({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Unable to load payment screenshot.',
+      });
+    } finally {
+      setIsProcessingImage(false);
+    }
+  };
+
+  const handleStep2Submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!step2Session) return;
+    setStatus(null);
+
+    const cleanTxId = step2TxId.trim();
+    const cleanedPhone = step2Phone.replace(/[\s()-]+/g, '');
+
+    if (cleanTxId.length < 4 || cleanTxId.length > 80 || !/^[a-zA-Z0-9._:/-]+$/.test(cleanTxId)) {
+      setStatus({
+        kind: 'error',
+        text: 'Enter a valid Transaction ID from your payment SMS/receipt (4–80 letters/numbers).',
+      });
+      return;
+    }
+    if (
+      step2Session.provider !== 'Card / Bank' &&
+      !/^(\+?256|0)?7\d{8}$|^\+?\d{10,13}$/.test(cleanedPhone)
+    ) {
+      setStatus({
+        kind: 'error',
+        text: `Enter a valid ${step2Session.provider} phone number (e.g., 0772000111).`,
+      });
+      return;
+    }
+    if (step2Session.provider === 'Card / Bank' && cleanedPhone.length < 6) {
+      setStatus({
+        kind: 'error',
+        text: 'Enter the phone or account number used for payment.',
+      });
+      return;
+    }
+    if (!step2Screenshot || !SAFE_DATA_URL_REGEX.test(step2Screenshot)) {
+      setStatus({
+        kind: 'error',
+        text: 'Upload your payment confirmation screenshot before submitting for Admin approval.',
+      });
+      return;
+    }
 
     setIsSubmitting(true);
     const res = await onVerifyPayment(
-      liveGatewaySession.txRef,
-      undefined,
-      liveGatewaySession.phone
+      step2Session.txRef,
+      cleanTxId,
+      cleanedPhone,
+      step2Screenshot
     );
     setIsSubmitting(false);
 
@@ -184,14 +420,16 @@ export function TransactionModal({
 
     setSubmittedRequest({
       kind: 'deposit',
-      amount: liveGatewaySession.amount,
-      channel: liveGatewaySession.provider,
-      phone: liveGatewaySession.phone,
-      txRef: liveGatewaySession.txRef,
-      checkoutUrl: liveGatewaySession.checkoutUrl,
-      mode: 'live',
+      amount: step2Session.amount,
+      channel: step2Session.provider,
+      phone: cleanedPhone,
+      txRef: step2Session.txRef,
+      transactionId: cleanTxId,
+      screenshotDataUrl: step2Screenshot,
+      checkoutUrl: step2Session.checkoutUrl,
+      mode: step2Session.mode,
     });
-    setLiveGatewaySession(null);
+    setStep2Session(null);
     setStatus({ kind: 'success', text: res.message });
   };
 
@@ -202,13 +440,6 @@ export function TransactionModal({
     if (activeMode === 'deposit') {
       const cleanedPhone = payerPhone.replace(/[\s()-]+/g, '');
 
-      if (parsedAmount < FUNDING_CONSTANTS.minDeposit || parsedAmount > 100_000_000) {
-        setStatus({
-          kind: 'error',
-          text: `Deposit amount must be between ${formatUGX(FUNDING_CONSTANTS.minDeposit)} and ${formatUGX(100_000_000)}.`,
-        });
-        return;
-      }
       if (
         provider !== 'Card / Bank' &&
         !/^(\+?256|0)?7\d{8}$|^\+?\d{10,13}$/.test(cleanedPhone)
@@ -216,6 +447,20 @@ export function TransactionModal({
         setStatus({
           kind: 'error',
           text: `Enter a valid ${provider} phone number (e.g., 0772000111 or +256772000111).`,
+        });
+        return;
+      }
+      if (provider === 'Card / Bank' && cleanedPhone.length < 6) {
+        setStatus({
+          kind: 'error',
+          text: 'Enter your contact phone or account number.',
+        });
+        return;
+      }
+      if (parsedAmount < FUNDING_CONSTANTS.minDeposit || parsedAmount > 100_000_000) {
+        setStatus({
+          kind: 'error',
+          text: `Deposit amount must be between ${formatUGX(FUNDING_CONSTANTS.minDeposit)} and ${formatUGX(100_000_000)}.`,
         });
         return;
       }
@@ -227,44 +472,31 @@ export function TransactionModal({
       if (!res.ok || !res.data) {
         setStatus({
           kind: 'error',
-          text: res.error || 'Could not initiate deposit payment.',
+          text: res.error || 'Could not initiate Mobile Money PIN prompt.',
         });
         return;
       }
 
-      if (res.data.mode === 'live') {
-        setLiveGatewaySession({
-          txRef: res.data.txRef,
-          amount: res.data.amount,
-          provider: res.data.provider,
-          phone: cleanedPhone,
-          checkoutUrl: res.data.checkoutUrl,
-          promptSent: res.data.promptSent,
-          message: res.data.message,
-        });
-        setStatus({
-          kind: 'success',
-          text:
-            res.data.message ||
-            `OBPay request created (${res.data.txRef}). Approve the prompt on your phone, then confirm below.`,
-        });
-        return;
-      }
-
-      setSubmittedRequest({
-        kind: 'deposit',
-        amount: parsedAmount,
-        channel: provider,
-        phone: cleanedPhone,
+      const sessionInfo: DepositSessionInfo = {
         txRef: res.data.txRef,
+        amount: res.data.amount,
+        provider: res.data.provider,
+        phone: cleanedPhone,
         checkoutUrl: res.data.checkoutUrl,
         mode: res.data.mode,
-      });
+        promptSent: res.data.promptSent,
+        message: res.data.message,
+      };
+
+      // Hold in Mobile Money PIN confirmation gate before unlocking Step 2
+      setPinWaitSession(sessionInfo);
+      setManualPinChecked(false);
+      setStep2Session(null);
       setStatus({
         kind: 'success',
         text:
           res.data.message ||
-          `Deposit submitted with number ${cleanedPhone}. Waiting for Admin verification.`,
+          `Mobile Money PIN prompt sent to ${cleanedPhone}. Confirm your PIN on your phone to unlock Step 2.`,
       });
     } else {
       if (!boundWithdrawAccount) {
@@ -321,7 +553,7 @@ export function TransactionModal({
         <div className="flex items-center justify-between border-b border-slate-100 pb-4">
           <div>
             <h2 className="text-xl font-extrabold text-slate-900">
-              {activeMode === 'deposit' ? 'Submit Deposit for Verification' : 'Request Withdrawal'}
+              {activeMode === 'deposit' ? 'Deposit UGX (2 Steps)' : 'Request Withdrawal'}
             </h2>
             <p className="font-mono text-sm font-bold text-slate-600 tabular-nums">
               Available Balance: {formatUGX(balance)}
@@ -344,7 +576,9 @@ export function TransactionModal({
             onClick={() => {
               setActiveMode('deposit');
               setAmountInput('20000');
-              setLiveGatewaySession(null);
+              setPinWaitSession(null);
+              setManualPinChecked(false);
+              setStep2Session(null);
               setSubmittedRequest(null);
               setStatus(null);
             }}
@@ -362,7 +596,9 @@ export function TransactionModal({
             onClick={() => {
               setActiveMode('withdraw');
               setAmountInput('5000');
-              setLiveGatewaySession(null);
+              setPinWaitSession(null);
+              setManualPinChecked(false);
+              setStep2Session(null);
               setSubmittedRequest(null);
               setStatus(null);
             }}
@@ -382,46 +618,261 @@ export function TransactionModal({
           <span className="inline-flex items-center gap-1.5 font-extrabold text-sky-900">
             <ShieldCheck className="h-4 w-4 shrink-0 text-sky-600" aria-hidden="true" />
             {gatewayConfigured
-              ? 'OBPay Uganda · Deposits & Withdrawals Verified by Admin'
+              ? 'OBPay Uganda · Verified by Admin'
               : 'Deposits & Withdrawals Verified by Admin'}
           </span>
           <span className="font-mono text-xs font-extrabold text-sky-700">UGX</span>
         </div>
 
-        {liveGatewaySession ? (
-          <form onSubmit={handleConfirmLiveGateway} className="mt-4 space-y-4">
-            <div className="space-y-2 rounded-2xl border border-sky-200 bg-sky-50/80 p-4">
+        {/* 2-Step Indicator for Deposit */}
+        {activeMode === 'deposit' && !submittedRequest && (
+          <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
+            <div
+              className={`flex items-center gap-2 rounded-xl border px-3 py-2 font-extrabold ${
+                !step2Session
+                  ? 'border-sky-600 bg-sky-50 text-sky-950'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              }`}
+            >
+              <span
+                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-extrabold ${
+                  !step2Session
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-emerald-600 text-white'
+                }`}
+              >
+                {step2Session ? '✓' : '1'}
+              </span>
+              <span className="truncate">
+                {pinWaitSession ? 'Confirm MoMo PIN' : 'Number & Amount'}
+              </span>
+            </div>
+            <div
+              className={`flex items-center gap-2 rounded-xl border px-3 py-2 font-extrabold ${
+                step2Session
+                  ? 'border-sky-600 bg-sky-50 text-sky-950'
+                  : 'border-slate-200 bg-slate-50 text-slate-500'
+              }`}
+            >
+              <span
+                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-extrabold ${
+                  step2Session
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-slate-300 text-slate-700'
+                }`}
+              >
+                {step2Session ? '2' : <Lock className="h-3 w-3" aria-hidden="true" />}
+              </span>
+              <span className="truncate">Tx ID, No. &amp; Shot</span>
+            </div>
+          </div>
+        )}
+
+        {activeMode === 'deposit' && pinWaitSession ? (
+          <form onSubmit={handleConfirmPinSubmit} className="mt-4 space-y-4">
+            <div className="space-y-2.5 rounded-2xl border border-amber-300 bg-amber-50/85 p-4">
               <div className="flex items-center justify-between gap-2 text-sm">
-                <span className="inline-flex items-center gap-1.5 font-extrabold text-sky-950">
-                  <Smartphone className="h-4 w-4 text-sky-700" aria-hidden="true" />
-                  {liveGatewaySession.promptSent
-                    ? 'MoMo PIN Prompt Sent'
-                    : 'OBPay Payment Initiated'}
+                <span className="inline-flex items-center gap-1.5 font-extrabold text-amber-950">
+                  <KeyRound className="h-4 w-4 text-amber-700" aria-hidden="true" />
+                  Confirm Mobile Money PIN
                 </span>
                 <span className="font-mono text-base font-extrabold text-slate-900 tabular-nums">
-                  {formatUGX(liveGatewaySession.amount)}
+                  {formatUGX(pinWaitSession.amount)}
                 </span>
               </div>
-              <p className="font-mono text-xs font-bold text-slate-700">
-                Ref: {liveGatewaySession.txRef} · {liveGatewaySession.provider} ({liveGatewaySession.phone})
+              <p className="font-mono text-xs font-bold text-slate-800">
+                {pinWaitSession.provider} · {pinWaitSession.phone} · Ref: {pinWaitSession.txRef}
               </p>
-              <p className="text-xs font-bold text-slate-600">
-                Approve the payment on your phone or OBPay checkout, then confirm below to route your deposit to Admin for final verification.
+              <p className="text-xs font-bold text-amber-950">
+                {pinWaitSession.mode === 'live'
+                  ? 'A Mobile Money PIN prompt has been sent to your phone. Enter your Mobile Money PIN to approve the payment—Step 2 unlocks only after your PIN is confirmed.'
+                  : 'Complete your Mobile Money payment and enter your Mobile Money PIN on your phone. Step 2 unlocks only after you confirm your PIN.'}
               </p>
             </div>
 
-            {liveGatewaySession.checkoutUrl.startsWith('https://') &&
-              !liveGatewaySession.checkoutUrl.startsWith(window.location.origin) && (
+            {pinWaitSession.mode === 'live' &&
+              pinWaitSession.checkoutUrl.startsWith('https://') &&
+              !pinWaitSession.checkoutUrl.startsWith(window.location.origin) && (
                 <a
-                  href={liveGatewaySession.checkoutUrl}
+                  href={pinWaitSession.checkoutUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-1.5 rounded-xl border border-sky-200 bg-white px-4 text-sm font-extrabold text-sky-700 hover:bg-sky-50"
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-sky-200 bg-white px-4 text-sm font-extrabold text-sky-700 hover:bg-sky-50"
                 >
                   Open OBPay Checkout
                   <ExternalLink className="h-4 w-4" aria-hidden="true" />
                 </a>
               )}
+
+            {pinWaitSession.mode === 'crest_pay' && (
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs font-bold text-slate-800">
+                <input
+                  type="checkbox"
+                  checked={manualPinChecked}
+                  onChange={(e) => setManualPinChecked(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-600"
+                />
+                <span>
+                  I have entered my Mobile Money PIN and confirmed the payment of{' '}
+                  <strong className="font-mono">{formatUGX(pinWaitSession.amount)}</strong> on{' '}
+                  <strong className="font-mono">{pinWaitSession.phone}</strong>.
+                </span>
+              </label>
+            )}
+
+            {status && (
+              <p
+                className={`rounded-xl px-3.5 py-2.5 text-xs font-bold ${
+                  status.kind === 'success'
+                    ? 'bg-emerald-50 text-emerald-800'
+                    : 'bg-rose-50 text-rose-700'
+                }`}
+              >
+                {status.text}
+              </p>
+            )}
+
+            <div className="flex flex-col gap-2">
+              <button
+                type="submit"
+                disabled={isCheckingPin || (pinWaitSession.mode === 'crest_pay' && !manualPinChecked)}
+                className="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 text-sm font-extrabold text-white shadow-sm hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
+              >
+                <KeyRound className="h-4 w-4" aria-hidden="true" />
+                {isCheckingPin
+                  ? 'Checking MoMo PIN Confirmation...'
+                  : 'I Have Confirmed My MoMo PIN — Continue to Step 2'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPinWaitSession(null);
+                  setManualPinChecked(false);
+                  setStatus(null);
+                }}
+                className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white text-xs font-extrabold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                Change Number or Amount
+              </button>
+            </div>
+          </form>
+        ) : activeMode === 'deposit' && step2Session ? (
+          <form onSubmit={handleStep2Submit} className="mt-4 space-y-4">
+            <div className="space-y-2 rounded-2xl border border-emerald-200 bg-emerald-50/75 p-4">
+              <div className="flex items-center justify-between gap-2 text-sm">
+                <span className="inline-flex items-center gap-1.5 font-extrabold text-emerald-950">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                  MoMo PIN Confirmed · Step 2: Proof
+                </span>
+                <span className="font-mono text-base font-extrabold text-slate-900 tabular-nums">
+                  {formatUGX(step2Session.amount)}
+                </span>
+              </div>
+              <p className="font-mono text-xs font-bold text-slate-700">
+                {step2Session.provider} · Ref: {step2Session.txRef}
+              </p>
+              <p className="text-xs font-bold text-slate-700">
+                Enter your Transaction ID, payment phone number, and upload your confirmation screenshot for Admin approval.
+              </p>
+            </div>
+
+            {/* 1. Transaction ID */}
+            <div>
+              <label htmlFor="step2-txid" className="block text-sm font-extrabold text-slate-800">
+                1. Transaction ID
+              </label>
+              <div className="relative mt-1.5">
+                <Hash
+                  className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                  aria-hidden="true"
+                />
+                <input
+                  id="step2-txid"
+                  type="text"
+                  required
+                  value={step2TxId}
+                  onChange={(e) => setStep2TxId(e.target.value)}
+                  placeholder="Enter MoMo / OBPay Transaction ID"
+                  className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-white pr-3.5 pl-10 font-mono text-sm font-bold text-slate-900 focus:border-sky-600 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* 2. Phone Number */}
+            <div>
+              <label htmlFor="step2-phone" className="block text-sm font-extrabold text-slate-800">
+                2. Phone Number Used
+              </label>
+              <div className="relative mt-1.5">
+                <Smartphone
+                  className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                  aria-hidden="true"
+                />
+                <input
+                  id="step2-phone"
+                  type="tel"
+                  required
+                  value={step2Phone}
+                  onChange={(e) => setStep2Phone(e.target.value)}
+                  placeholder="07XXXXXXXX or +2567XXXXXXXX"
+                  className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-white pr-3.5 pl-10 font-mono text-sm font-bold text-slate-900 focus:border-sky-600 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* 3. Payment Screenshot */}
+            <div>
+              <label
+                htmlFor="step2-screenshot"
+                className="block text-sm font-extrabold text-slate-800"
+              >
+                3. Payment Screenshot
+              </label>
+              <label
+                htmlFor="step2-screenshot"
+                className="mt-1.5 flex cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-sky-300 bg-sky-50/50 p-4 text-center transition-colors hover:border-sky-500 hover:bg-sky-50"
+              >
+                {step2Screenshot ? (
+                  <div className="w-full space-y-2">
+                    <img
+                      src={step2Screenshot}
+                      alt="Uploaded payment confirmation screenshot"
+                      className="mx-auto max-h-40 rounded-xl border border-slate-200 object-contain bg-white"
+                    />
+                    <p className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-800">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                      {step2ScreenshotName || 'Screenshot attached'} · Tap to change
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-100 text-sky-700">
+                      {isProcessingImage ? (
+                        <Upload className="h-5 w-5 animate-pulse" aria-hidden="true" />
+                      ) : (
+                        <ImagePlus className="h-5 w-5" aria-hidden="true" />
+                      )}
+                    </span>
+                    <span className="text-xs font-extrabold text-slate-800">
+                      {isProcessingImage
+                        ? 'Preparing screenshot...'
+                        : 'Tap to upload Mobile Money / receipt screenshot'}
+                    </span>
+                    <span className="text-[11px] font-bold text-slate-500">
+                      PNG, JPG, or WebP
+                    </span>
+                  </>
+                )}
+                <input
+                  id="step2-screenshot"
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={handleScreenshotChange}
+                  className="sr-only"
+                />
+              </label>
+            </div>
 
             {status && (
               <p
@@ -437,10 +888,10 @@ export function TransactionModal({
 
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || isProcessingImage}
               className="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 text-base font-extrabold text-white shadow-sm hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
             >
-              {isSubmitting ? 'Checking OBPay...' : 'Verify Payment & Submit to Admin'}
+              {isSubmitting ? 'Submitting Proof...' : 'Submit for Admin Approval'}
             </button>
           </form>
         ) : submittedRequest ? (
@@ -448,7 +899,7 @@ export function TransactionModal({
             <div className="flex items-center justify-between gap-2 text-sm">
               <span className="inline-flex items-center gap-1.5 font-extrabold text-amber-950">
                 <Clock className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
-                Pending Admin Verification
+                Pending Admin Approval
               </span>
               <span className="font-mono text-base font-extrabold text-slate-900 tabular-nums">
                 {formatUGX(submittedRequest.amount)}
@@ -457,7 +908,7 @@ export function TransactionModal({
 
             <div className="space-y-1.5 rounded-xl border border-amber-200 bg-white p-3.5 text-sm">
               <p className="font-extrabold text-slate-900">
-                {submittedRequest.kind === 'deposit' ? 'Deposit Submitted' : 'Withdrawal Submitted'} ·{' '}
+                {submittedRequest.kind === 'deposit' ? 'Deposit Proof Submitted' : 'Withdrawal Submitted'} ·{' '}
                 {submittedRequest.channel}
               </p>
               {submittedRequest.accountName && (
@@ -470,32 +921,33 @@ export function TransactionModal({
                   ? `Phone Number: ${submittedRequest.phone}`
                   : `Bound Payout Number: ${submittedRequest.phone}`}
               </p>
+              {submittedRequest.kind === 'deposit' && submittedRequest.transactionId && (
+                <p className="font-mono text-xs font-bold text-sky-800">
+                  Transaction ID: {submittedRequest.transactionId}
+                </p>
+              )}
               {submittedRequest.kind === 'deposit' && submittedRequest.txRef && (
-                <p className="font-mono text-xs font-bold text-slate-700">
+                <p className="font-mono text-[11px] font-bold text-slate-500">
                   Reference: {submittedRequest.txRef}
                 </p>
               )}
+              {submittedRequest.kind === 'deposit' &&
+                submittedRequest.screenshotDataUrl &&
+                SAFE_DATA_URL_REGEX.test(submittedRequest.screenshotDataUrl) && (
+                  <div className="pt-2">
+                    <img
+                      src={submittedRequest.screenshotDataUrl}
+                      alt="Submitted deposit screenshot"
+                      className="max-h-36 rounded-lg border border-slate-200 object-contain"
+                    />
+                  </div>
+                )}
               <p className="pt-1 text-xs font-bold text-slate-600">
                 {submittedRequest.kind === 'deposit'
-                  ? 'Admin is reviewing your deposit number and amount. Your wallet balance will update once verified.'
+                  ? 'Admin is reviewing your Transaction ID, phone number, and screenshot. Your wallet balance updates once approved.'
                   : 'Admin is verifying your bound Mobile Money payout. Withdrawals take 5 mins – 2 hrs and turn green (Successful Withdraw) once approved.'}
               </p>
             </div>
-
-            {submittedRequest.mode === 'live' &&
-              submittedRequest.checkoutUrl &&
-              submittedRequest.checkoutUrl.startsWith('https://') &&
-              !submittedRequest.checkoutUrl.startsWith(window.location.origin) && (
-                <a
-                  href={submittedRequest.checkoutUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-4 text-sm font-extrabold text-white hover:bg-sky-700"
-                >
-                  Open OBPay Checkout
-                  <ExternalLink className="h-4 w-4" aria-hidden="true" />
-                </a>
-              )}
 
             <button
               type="button"
@@ -600,8 +1052,8 @@ export function TransactionModal({
         ) : (
           <form onSubmit={handleSubmit} className="mt-4 space-y-4">
             {activeMode === 'deposit' ? (
-              <div className="grid grid-cols-3 gap-2">
-                {(['MTN MoMo', 'Airtel Money', 'Card / Bank'] as const).map((net) => (
+              <div className="grid grid-cols-2 gap-2.5">
+                {(['MTN MoMo', 'Airtel Money'] as const).map((net) => (
                   <button
                     key={net}
                     type="button"
@@ -638,10 +1090,36 @@ export function TransactionModal({
               )
             )}
 
+            {activeMode === 'deposit' && (
+              <div>
+                <label
+                  htmlFor="deposit-momo-phone"
+                  className="block text-sm font-extrabold text-slate-800"
+                >
+                  1. {provider} Phone Number
+                </label>
+                <div className="relative mt-1.5">
+                  <Smartphone
+                    className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="deposit-momo-phone"
+                    type="tel"
+                    required
+                    value={payerPhone}
+                    onChange={(e) => setPayerPhone(e.target.value)}
+                    placeholder="07XXXXXXXX or +2567XXXXXXXX"
+                    className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-white pr-3.5 pl-10 font-mono text-sm font-bold text-slate-900 focus:border-sky-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
+
             <div>
               <label htmlFor="tx-amount" className="block text-sm font-extrabold text-slate-800">
                 {activeMode === 'deposit'
-                  ? 'Amount (Minimum 10,000 UGX)'
+                  ? '2. Amount (Minimum 10,000 UGX)'
                   : 'Amount (Min 5,000 UGX · 16% Fee · 5 mins – 2 hrs)'}
               </label>
               <input
@@ -668,36 +1146,6 @@ export function TransactionModal({
                 ))}
               </div>
             </div>
-
-            {activeMode === 'deposit' && (
-              <div>
-                <label
-                  htmlFor="deposit-momo-phone"
-                  className="block text-sm font-extrabold text-slate-800"
-                >
-                  {provider} Phone / Account Number
-                </label>
-                <div className="relative mt-1.5">
-                  <Smartphone
-                    className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
-                    aria-hidden="true"
-                  />
-                  <input
-                    id="deposit-momo-phone"
-                    type="tel"
-                    value={payerPhone}
-                    onChange={(e) => setPayerPhone(e.target.value)}
-                    placeholder="07XXXXXXXX or +2567XXXXXXXX"
-                    className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-white pr-3.5 pl-10 font-mono text-sm font-bold text-slate-900 focus:border-sky-600 focus:outline-none"
-                  />
-                </div>
-                <p className="mt-1 text-xs font-bold text-slate-600">
-                  {gatewayConfigured
-                    ? 'Enter your Mobile Money number to receive the OBPay prompt and route your deposit to Admin.'
-                    : 'Enter your Mobile Money number to submit this deposit for Admin verification.'}
-                </p>
-              </div>
-            )}
 
             {activeMode === 'withdraw' && (
               <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
@@ -777,11 +1225,9 @@ export function TransactionModal({
               className="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 text-base font-extrabold text-white shadow-sm hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
             >
               {isSubmitting
-                ? 'Submitting...'
+                ? 'Sending MoMo PIN Prompt...'
                 : activeMode === 'deposit'
-                ? gatewayConfigured
-                  ? `Pay via OBPay (${provider})`
-                  : 'Submit Deposit for Verification'
+                ? 'Send MoMo PIN Prompt'
                 : withdrawFrozen
                 ? 'Withdrawals Frozen'
                 : !hasPurchasedPlan

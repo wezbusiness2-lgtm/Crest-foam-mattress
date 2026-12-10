@@ -13,6 +13,7 @@ import {
   Menu,
   MessageCircle,
   Search,
+  Send,
   ShieldCheck,
   TrendingUp,
   Users,
@@ -21,6 +22,7 @@ import {
 import {
   CORE_FUNDING_RULES,
   FUNDING_CONSTANTS,
+  OFFICIAL_TELEGRAM_GROUP_URL,
   OFFICIAL_WHATSAPP_CHANNEL_URL,
   OFFICIAL_WHATSAPP_GROUP_URL,
   VIP_PLANS,
@@ -57,6 +59,7 @@ import {
   AdminMetrics,
   AdminTransactionRecord,
   InvitedMemberResult,
+  ObPayAdminConfig,
 } from './components/AdminDashboard';
 
 type AppTab = 'home' | 'search' | 'team' | 'calculator';
@@ -77,10 +80,34 @@ interface ServerAccountPayload {
   activeInvestments: ActiveInvestment[];
   referrals: ReferralMember[];
   transactions: WalletTransaction[];
+  teamInvestmentTotal?: number;
+  claimedMilestoneIds?: string[];
+  dailyL1Sprint?: {
+    activeCount: number;
+    targetCount: number;
+    rewardAmount: number;
+    rewardedThisCycle: boolean;
+    resetsAtMs: number;
+  };
+}
+
+function detectAdminRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  return params.get('admin') === '1' || path === '/admin';
+}
+
+function detectRefParam(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(new URLSearchParams(window.location.search).get('ref')?.trim());
 }
 
 export default function App() {
-  const [isAuthenticated, setIsAuthenticated] = useState(true);
+  const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => detectAdminRoute());
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(
+    () => !detectAdminRoute() && !detectRefParam()
+  );
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [gatewayConfigured, setGatewayConfigured] = useState(false);
   const [activeTab, setActiveTab] = useState<AppTab>('home');
@@ -99,6 +126,21 @@ export default function App() {
   const [checkedInToday, setCheckedInToday] = useState<boolean>(false);
   const [activeInvestments, setActiveInvestments] = useState<ActiveInvestment[]>([]);
   const [referrals, setReferrals] = useState<ReferralMember[]>([]);
+  const [teamInvestmentTotal, setTeamInvestmentTotal] = useState<number>(0);
+  const [claimedMilestoneIds, setClaimedMilestoneIds] = useState<string[]>([]);
+  const [dailyL1Sprint, setDailyL1Sprint] = useState<{
+    activeCount: number;
+    targetCount: number;
+    rewardAmount: number;
+    rewardedThisCycle: boolean;
+    resetsAtMs: number;
+  }>({
+    activeCount: 0,
+    targetCount: 5,
+    rewardAmount: 5000,
+    rewardedThisCycle: false,
+    resetsAtMs: Date.now() + 24 * 60 * 60 * 1000,
+  });
   const [transactions, setTransactions] = useState<WalletTransaction[]>([
     {
       id: 'tx-welcome',
@@ -129,6 +171,11 @@ export default function App() {
     inviteCode: '',
     referrals: [],
     referralEarnings: 0,
+  });
+  const [adminObpayConfig, setAdminObpayConfig] = useState<ObPayAdminConfig>({
+    gatewayConfigured: false,
+    subMerchantId: '',
+    source: 'none',
   });
   const [adminLoading, setAdminLoading] = useState(false);
 
@@ -166,6 +213,11 @@ export default function App() {
     setActiveInvestments(account.activeInvestments);
     setReferrals(account.referrals);
     setTransactions(account.transactions);
+    setTeamInvestmentTotal(account.teamInvestmentTotal ?? 0);
+    setClaimedMilestoneIds(account.claimedMilestoneIds ?? []);
+    if (account.dailyL1Sprint) {
+      setDailyL1Sprint(account.dailyL1Sprint);
+    }
     if (account.role === 'admin') {
       setAdminInviteSummary({
         inviteCode: account.inviteCode,
@@ -206,6 +258,12 @@ export default function App() {
     async function bootstrapSession() {
       let token: string | null = null;
       const savedToken = window.sessionStorage.getItem('crest_session_token');
+      const params = new URLSearchParams(window.location.search);
+      const refParam = params.get('ref');
+      const adminRoute = detectAdminRoute();
+      if (!cancelled) {
+        setIsAdminRoute(adminRoute);
+      }
 
       if (savedToken) {
         const meRes = await apiFetch<{ account: ServerAccountPayload }>(
@@ -214,20 +272,22 @@ export default function App() {
           savedToken
         );
         if (!cancelled && meRes.ok && meRes.data) {
-          token = savedToken;
-          setSessionToken(token);
-          applyServerAccount(meRes.data.account);
-          if (meRes.data.account.role === 'admin') {
-            void fetchAdminOverview(token);
+          if (adminRoute && meRes.data.account.role !== 'admin') {
+            setIsAuthenticated(false);
+          } else {
+            token = savedToken;
+            setSessionToken(token);
+            applyServerAccount(meRes.data.account);
+            setIsAuthenticated(true);
+            if (meRes.data.account.role === 'admin') {
+              void fetchAdminOverview(token);
+            }
           }
         }
       }
 
-      const params = new URLSearchParams(window.location.search);
-      const refParam = params.get('ref');
-
       if (!token) {
-        if (refParam && refParam.trim()) {
+        if ((refParam && refParam.trim()) || adminRoute) {
           if (!cancelled) {
             setIsAuthenticated(false);
           }
@@ -246,6 +306,7 @@ export default function App() {
         window.sessionStorage.setItem('crest_session_token', token);
         setSessionToken(token);
         applyServerAccount(res.data.account);
+        setIsAuthenticated(true);
       }
 
       const statusRes = await apiFetch<{ gatewayConfigured: boolean }>(
@@ -351,6 +412,7 @@ export default function App() {
         referrals: ReferralMember[];
         referralEarnings: number;
       };
+      obpayConfig?: ObPayAdminConfig;
     }>('/api/admin/overview', { method: 'GET' }, tokenOverride);
     if (!silent) {
       setAdminLoading(false);
@@ -366,6 +428,9 @@ export default function App() {
         setInviteCode(res.data.adminInvite.inviteCode);
         setReferrals(res.data.adminInvite.referrals);
         setReferralEarnings(res.data.adminInvite.referralEarnings);
+      }
+      if (res.data.obpayConfig) {
+        setAdminObpayConfig(res.data.obpayConfig);
       }
     } else if (!silent && res.error) {
       showToast('error', res.error);
@@ -427,6 +492,10 @@ export default function App() {
       void fetchAdminOverview(res.data.token);
       showToast('success', 'Signed in to Crest Foam Admin Console.');
     } else {
+      if (isAdminRoute) {
+        window.history.replaceState({}, document.title, '/');
+        setIsAdminRoute(false);
+      }
       setActiveTab('home');
       showToast(
         'success',
@@ -474,36 +543,68 @@ export default function App() {
       }
     );
     if (!res.ok || !res.data) {
-      return { ok: false, error: res.error || 'Unable to submit deposit for verification.' };
+      return { ok: false, error: res.error || 'Unable to start deposit step.' };
     }
     if (res.data.account) {
       applyServerAccount(res.data.account);
     }
     showToast(
       'success',
-      res.data.message || 'Deposit submitted with your Mobile Money number for Admin verification.'
+      res.data.message || 'Mobile Money PIN prompt sent. Confirm your PIN to continue to Step 2.'
     );
     return { ok: true, data: res.data };
+  };
+
+  const handleConfirmDepositPin = async (
+    txRef: string,
+    pinConfirmed?: boolean,
+    silent = false
+  ) => {
+    const res = await apiFetch<{
+      confirmed?: boolean;
+      account?: ServerAccountPayload;
+      message?: string;
+    }>('/api/payments/confirm-pin', {
+      method: 'POST',
+      body: JSON.stringify({ txRef, pinConfirmed }),
+    });
+    if (!res.ok || !res.data || !res.data.confirmed) {
+      return {
+        ok: false,
+        confirmed: false,
+        message:
+          res.error ||
+          'Mobile Money PIN not confirmed yet. Enter your MoMo PIN on your phone, then try again.',
+      };
+    }
+    if (res.data.account) {
+      applyServerAccount(res.data.account);
+    }
+    const msg =
+      res.data.message || 'Mobile Money PIN confirmed! Complete Step 2 to submit for Admin approval.';
+    showToast('success', msg);
+    return { ok: true, confirmed: true, message: msg };
   };
 
   const handleVerifyPayment = async (
     txRef: string,
     transactionId?: string,
-    payerPhone?: string
+    payerPhone?: string,
+    screenshotDataUrl?: string
   ) => {
     const res = await apiFetch<{ account: ServerAccountPayload; message?: string }>(
       '/api/payments/verify',
       {
         method: 'POST',
-        body: JSON.stringify({ txRef, transactionId, payerPhone }),
+        body: JSON.stringify({ txRef, transactionId, payerPhone, screenshotDataUrl }),
       }
     );
     if (!res.ok || !res.data) {
-      return { ok: false, message: res.error || 'Payment submission failed.' };
+      return { ok: false, message: res.error || 'Payment proof submission failed.' };
     }
     applyServerAccount(res.data.account);
     const msg =
-      res.data.message || 'Deposit details submitted for Admin verification.';
+      res.data.message || 'Transaction ID, number, and screenshot submitted for Admin approval.';
     showToast('success', msg);
     return { ok: true, message: msg };
   };
@@ -590,6 +691,8 @@ export default function App() {
     const res = await apiFetch<{
       account: ServerAccountPayload;
       earned: number;
+      sprintBonusAwarded?: boolean;
+      unlockedMilestones?: Array<{ label: string; rewardAmount: number }>;
       pendingVerification?: boolean;
     }>('/api/referrals/simulate', { method: 'POST' });
     if (!res.ok || !res.data) {
@@ -597,11 +700,20 @@ export default function App() {
       return;
     }
     applyServerAccount(res.data.account);
+    const unlocked = res.data.unlockedMilestones ?? [];
+    const bonusNotes: string[] = [];
+    if (res.data.sprintBonusAwarded) {
+      bonusNotes.push('5/5 Active L1 24h Bonus (+5,000 UGX)');
+    }
+    if (unlocked.length > 0) {
+      bonusNotes.push(unlocked.map((m) => `${m.label} (${formatUGX(m.rewardAmount)})`).join(', '));
+    }
+    const extraNote = bonusNotes.length > 0 ? ` + Auto-claimed ${bonusNotes.join(' & ')}!` : '';
     showToast(
       'success',
       res.data.pendingVerification
         ? `L1 referral commission (+${formatUGX(res.data.earned)}) queued for Admin verification.`
-        : `Credited +${formatUGX(res.data.earned)} L1 referral commission (25%) after purchase.`
+        : `Credited +${formatUGX(res.data.earned)} L1 referral commission (25%).${extraNote}`
     );
   };
 
@@ -630,6 +742,7 @@ export default function App() {
           referrals: ReferralMember[];
           referralEarnings: number;
         };
+        obpayConfig?: ObPayAdminConfig;
         message?: string;
       };
       error?: string;
@@ -650,6 +763,9 @@ export default function App() {
       setInviteCode(res.data.adminInvite.inviteCode);
       setReferrals(res.data.adminInvite.referrals);
       setReferralEarnings(res.data.adminInvite.referralEarnings);
+    }
+    if (res.data.obpayConfig) {
+      setAdminObpayConfig(res.data.obpayConfig);
     }
     if (res.data.message) {
       showToast('success', res.data.message);
@@ -776,8 +892,56 @@ export default function App() {
     applyAdminResponse(res, 'Could not process transaction verification.');
   };
 
+  const handleSaveObPayConfig = async (subMerchantId: string) => {
+    const res = await apiFetch<{
+      metrics: AdminMetrics;
+      investors: AdminInvestorRecord[];
+      transactions?: AdminTransactionRecord[];
+      obpayConfig?: ObPayAdminConfig;
+      message?: string;
+    }>('/api/admin/obpay-config', {
+      method: 'POST',
+      body: JSON.stringify({ subMerchantId }),
+    });
+    applyAdminResponse(res, 'Could not update OBPay Sub-Merchant ID.');
+  };
+
+  const handleDetectObPayConfig = async () => {
+    const res = await apiFetch<{
+      metrics: AdminMetrics;
+      investors: AdminInvestorRecord[];
+      transactions?: AdminTransactionRecord[];
+      obpayConfig?: ObPayAdminConfig;
+      message?: string;
+    }>('/api/admin/obpay-detect', {
+      method: 'POST',
+    });
+    applyAdminResponse(res, 'Could not query OBPay account details.');
+  };
+
+  const handleEnterAdminLogin = () => {
+    window.history.replaceState({}, document.title, '/?admin=1');
+    setIsProfileOpen(false);
+    setTxModal({ open: false, mode: 'deposit' });
+    setIsRateCardOpen(false);
+    setIsAdminRoute(true);
+    setIsAuthenticated(false);
+  };
+
+  const handleExitAdminLogin = () => {
+    window.history.replaceState({}, document.title, '/');
+    setIsAdminRoute(false);
+  };
+
   if (!isAuthenticated) {
-    return <AuthScreen onAuthenticate={handleAuthenticate} />;
+    return (
+      <AuthScreen
+        isAdminLogin={isAdminRoute}
+        onEnterAdminLogin={handleEnterAdminLogin}
+        onExitAdminLogin={handleExitAdminLogin}
+        onAuthenticate={handleAuthenticate}
+      />
+    );
   }
 
   if (hostedPayment) {
@@ -868,8 +1032,11 @@ export default function App() {
             adminInviteCode={adminInviteSummary.inviteCode || inviteCode}
             adminReferrals={adminInviteSummary.referrals}
             adminReferralEarnings={adminInviteSummary.referralEarnings}
+            obpayConfig={adminObpayConfig}
             loading={adminLoading}
             onRefresh={() => fetchAdminOverview(sessionToken)}
+            onSaveObPayConfig={handleSaveObPayConfig}
+            onDetectObPayConfig={handleDetectObPayConfig}
             onVerifyTransaction={handleAdminVerifyTransaction}
             onInviteMember={handleAdminInviteMember}
             onRegenerateInviteCode={handleAdminRegenerateInviteCode}
@@ -1202,10 +1369,10 @@ export default function App() {
                         Official Community
                       </p>
                       <h2 className="text-base font-extrabold text-slate-900">
-                        Crest Foam WhatsApp Group &amp; Channel
+                        Crest Foam WhatsApp &amp; Telegram Community
                       </h2>
                       <p className="mt-0.5 text-xs font-bold text-slate-600">
-                        Join our official group and follow our channel for updates, payout alerts &amp; support.
+                        Join our official WhatsApp &amp; Telegram groups and follow our channel for updates, payout alerts &amp; support.
                       </p>
                     </div>
                   </div>
@@ -1216,7 +1383,7 @@ export default function App() {
                       rel="noopener noreferrer"
                       className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl bg-emerald-600 px-4 text-xs font-extrabold text-white shadow-sm transition-colors hover:bg-emerald-700 whitespace-nowrap"
                     >
-                      Join Group
+                      WhatsApp Group
                       <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                     </a>
                     <a
@@ -1225,7 +1392,17 @@ export default function App() {
                       rel="noopener noreferrer"
                       className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl border border-emerald-600 bg-white px-4 text-xs font-extrabold text-emerald-800 shadow-xs transition-colors hover:bg-emerald-50 whitespace-nowrap"
                     >
-                      Follow Channel
+                      WhatsApp Channel
+                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                    </a>
+                    <a
+                      href={OFFICIAL_TELEGRAM_GROUP_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl bg-sky-600 px-4 text-xs font-extrabold text-white shadow-sm transition-colors hover:bg-sky-700 whitespace-nowrap"
+                    >
+                      <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                      Telegram
                       <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                     </a>
                   </div>
@@ -1316,6 +1493,9 @@ export default function App() {
             inviteCode={inviteCode}
             referrals={referrals}
             referralEarnings={referralEarnings}
+            teamInvestmentTotal={teamInvestmentTotal}
+            claimedMilestoneIds={claimedMilestoneIds}
+            dailyL1Sprint={dailyL1Sprint}
             onSimulateReferral={handleSimulateReferral}
             onOpenRateSheet={() => setIsRateCardOpen(true)}
             onOpenCalculator={() => setActiveTab('calculator')}
@@ -1393,6 +1573,7 @@ export default function App() {
         onBindWithdrawAccount={handleBindWithdrawAccount}
         onOpenWalletAction={(mode) => setTxModal({ open: true, mode })}
         onOpenRateSheet={() => setIsRateCardOpen(true)}
+        onOpenAdminLogin={handleEnterAdminLogin}
         onLogout={handleLogout}
       />
 
@@ -1422,6 +1603,7 @@ export default function App() {
         }}
         onClose={() => setTxModal((prev) => ({ ...prev, open: false }))}
         onCreatePaymentLink={handleCreatePaymentLink}
+        onConfirmDepositPin={handleConfirmDepositPin}
         onVerifyPayment={handleVerifyPayment}
         onBindWithdrawAccount={handleBindWithdrawAccount}
         onWithdraw={handleWithdraw}
