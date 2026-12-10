@@ -1,20 +1,29 @@
 import React, { useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   Award,
   CalendarCheck,
+  CheckCircle2,
   Eye,
   EyeOff,
   Gift,
   KeyRound,
   LogIn,
+  MessageCircle,
   MessageSquare,
   RefreshCw,
+  Send,
   ShieldCheck,
   User,
   UserPlus,
 } from 'lucide-react';
-import { FUNDING_CONSTANTS, formatUGX } from '../data/crestPlans';
+import {
+  FUNDING_CONSTANTS,
+  OFFICIAL_TELEGRAM_GROUP_URL,
+  OFFICIAL_WHATSAPP_GROUP_URL,
+  formatUGX,
+} from '../data/crestPlans';
 
 interface AuthScreenProps {
   isAdminLogin?: boolean;
@@ -27,6 +36,14 @@ interface AuthScreenProps {
     password: string;
     referralCode: string;
   }) => Promise<{ ok: boolean; error?: string }>;
+  onRequestPasswordReset: (
+    phone: string
+  ) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onConfirmPasswordReset: (payload: {
+    phone: string;
+    code: string;
+    newPassword: string;
+  }) => Promise<{ ok: boolean; message?: string; error?: string }>;
 }
 
 export function AuthScreen({
@@ -34,18 +51,32 @@ export function AuthScreen({
   onEnterAdminLogin,
   onExitAdminLogin,
   onAuthenticate,
+  onRequestPasswordReset,
+  onConfirmPasswordReset,
 }: AuthScreenProps) {
-  const initialRef =
+  const urlRef =
     typeof window !== 'undefined' && !isAdminLogin
-      ? (new URLSearchParams(window.location.search).get('ref') ?? '').trim().toUpperCase()
+      ? (
+          new URLSearchParams(window.location.search).get('ref') ??
+          window.sessionStorage.getItem('crest_pending_ref') ??
+          ''
+        )
+          .trim()
+          .toUpperCase()
       : '';
   const [mode, setMode] = useState<'login' | 'register'>(
-    !isAdminLogin && initialRef ? 'register' : 'login'
+    !isAdminLogin && urlRef ? 'register' : 'login'
   );
+  const [isResetMode, setIsResetMode] = useState(false);
+  const [resetStep, setResetStep] = useState<'request' | 'confirm'>('request');
+  const [resetCode, setResetCode] = useState('');
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
-  const [referralCode, setReferralCode] = useState(initialRef);
+  const [referralCode, setReferralCode] = useState(urlRef);
   const [rememberMe, setRememberMe] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -74,6 +105,11 @@ export function AuthScreen({
       return;
     }
 
+    if (effectiveMode === 'register' && !referralCode.trim()) {
+      setError('Sponsor Referral Code is required to register.');
+      return;
+    }
+
     setError('');
     setIsSubmitting(true);
     const res = await onAuthenticate({
@@ -87,6 +123,79 @@ export function AuthScreen({
     if (!res.ok) {
       setError(res.error || 'Authentication failed.');
     }
+  };
+
+  const handleRequestResetSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setResetNotice('');
+    const cleanedPhone = phone.replace(/\s+/g, '');
+    if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone)) {
+      setError('Enter your registered phone number (07XXXXXXXX or +2567XXXXXXXX).');
+      return;
+    }
+
+    setIsSubmitting(true);
+    const res = await onRequestPasswordReset(cleanedPhone);
+    setIsSubmitting(false);
+
+    if (!res.ok) {
+      setError(res.error || 'Could not initiate password reset.');
+      return;
+    }
+    setResetNotice(
+      res.message ||
+        'Reset request recorded. Contact Crest Foam Support to receive your 6-digit verification code.'
+    );
+    setResetStep('confirm');
+  };
+
+  const handleConfirmResetSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setResetNotice('');
+
+    const cleanedPhone = phone.replace(/\s+/g, '');
+    const cleanedCode = resetCode.replace(/\s+/g, '');
+
+    if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone)) {
+      setError('Enter your registered Ugandan phone number.');
+      return;
+    }
+    if (!/^\d{6}$/.test(cleanedCode)) {
+      setError('Enter the 6-digit verification code.');
+      return;
+    }
+    if (resetNewPassword.trim().length < 6) {
+      setError('New password must be at least 6 characters.');
+      return;
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      setError('New password and confirmation do not match.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    const res = await onConfirmPasswordReset({
+      phone: cleanedPhone,
+      code: cleanedCode,
+      newPassword: resetNewPassword,
+    });
+    setIsSubmitting(false);
+
+    if (!res.ok) {
+      setError(res.error || 'Could not reset password.');
+      return;
+    }
+
+    setIsResetMode(false);
+    setResetStep('request');
+    setResetCode('');
+    setResetNewPassword('');
+    setResetConfirmPassword('');
+    setPassword('');
+    setMode('login');
+    setResetNotice(res.message || 'Password reset complete. Sign in with your new password.');
   };
 
   return (
@@ -138,246 +247,442 @@ export function AuthScreen({
             </div>
           )}
 
-          {/* Login / Register Toggle */}
-          {!isAdminLogin && (
-            <div
-              role="tablist"
-              aria-label="Account authentication mode"
-              className="mt-5 grid grid-cols-2 gap-1.5 rounded-2xl bg-sky-50 p-1.5"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={effectiveMode === 'login'}
-                onClick={() => {
-                  setMode('login');
-                  setError('');
-                }}
-                className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
-                  effectiveMode === 'login'
-                    ? 'bg-sky-600 text-white shadow-sm'
-                    : 'text-sky-900 hover:bg-sky-100/70'
-                }`}
-              >
-                <LogIn className="h-4 w-4" aria-hidden="true" />
-                Login
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={effectiveMode === 'register'}
-                onClick={() => {
-                  setMode('register');
-                  setError('');
-                }}
-                className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
-                  effectiveMode === 'register'
-                    ? 'bg-sky-600 text-white shadow-sm'
-                    : 'text-sky-900 hover:bg-sky-100/70'
-                }`}
-              >
-                <UserPlus className="h-4 w-4" aria-hidden="true" />
-                Register
-              </button>
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="mt-5 space-y-3.5">
-            {effectiveMode === 'register' && (
-              <div className="relative">
-                <User
-                  className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
-                  aria-hidden="true"
-                />
-                <input
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Full Name (e.g., Sarah Namukasa)"
-                  aria-label="Full name"
-                  className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
-                />
+          {/* Login / Register Toggle or Password Reset Mode */}
+          {!isAdminLogin && isResetMode ? (
+            <div className="mt-5">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsResetMode(false);
+                    setError('');
+                    setResetNotice('');
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-700 hover:text-sky-800 cursor-pointer"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  Back to Login
+                </button>
+                <span className="rounded-lg bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-sky-800">
+                  {resetStep === 'request' ? 'Step 1 of 2' : 'Step 2 of 2'}
+                </span>
               </div>
-            )}
 
-            <div className="relative">
-              <MessageSquare
-                className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
-                aria-hidden="true"
-              />
-              <input
-                type="tel"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="07XXXXXXXX or +2567XXXXXXXX"
-                aria-label="Phone number"
-                className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
-              />
+              <h2 className="mt-3 font-display text-lg font-bold text-slate-900">
+                Reset Account Password
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                {resetStep === 'request'
+                  ? 'Request a 6-digit verification code for your registered phone number, then confirm with Crest Foam Support.'
+                  : 'Enter the 6-digit verification code issued for your account and choose a new password.'}
+              </p>
+
+              {resetStep === 'request' ? (
+                <form onSubmit={handleRequestResetSubmit} className="mt-4 space-y-3.5">
+                  <div className="relative">
+                    <MessageSquare
+                      className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="tel"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="Registered Phone (07XXXXXXXX)"
+                      aria-label="Registered phone number"
+                      className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                    />
+                  </div>
+
+                  {error && (
+                    <p className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+                      {error}
+                    </p>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-5 text-sm font-bold text-white shadow-md shadow-sky-600/20 hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
+                  >
+                    {isSubmitting ? 'Sending Request...' : 'Request 6-Digit Reset Code'}
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError('');
+                      setResetStep('confirm');
+                    }}
+                    className="w-full text-center text-xs font-semibold text-sky-700 hover:underline cursor-pointer"
+                  >
+                    Already have a 6-digit code? Enter it now
+                  </button>
+                </form>
+              ) : (
+                <form onSubmit={handleConfirmResetSubmit} className="mt-4 space-y-3.5">
+                  <div className="relative">
+                    <MessageSquare
+                      className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="tel"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="Registered Phone (07XXXXXXXX)"
+                      aria-label="Registered phone number"
+                      className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="relative">
+                    <ShieldCheck
+                      className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={resetCode}
+                      onChange={(e) => setResetCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="6-Digit Verification Code"
+                      aria-label="6-digit verification code"
+                      className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 font-mono text-sm tracking-[0.25em] text-slate-900 placeholder:font-sans placeholder:tracking-normal placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="relative">
+                    <KeyRound
+                      className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type={showResetPassword ? 'text' : 'password'}
+                      value={resetNewPassword}
+                      onChange={(e) => setResetNewPassword(e.target.value)}
+                      placeholder="New Password (min 6 characters)"
+                      aria-label="New password"
+                      className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-11 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowResetPassword((prev) => !prev)}
+                      aria-label={showResetPassword ? 'Hide password' : 'Show password'}
+                      className="absolute top-1/2 right-1.5 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-sky-700 hover:bg-sky-50 cursor-pointer"
+                    >
+                      {showResetPassword ? (
+                        <EyeOff className="h-4 w-4" aria-hidden="true" />
+                      ) : (
+                        <Eye className="h-4 w-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="relative">
+                    <KeyRound
+                      className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type={showResetPassword ? 'text' : 'password'}
+                      value={resetConfirmPassword}
+                      onChange={(e) => setResetConfirmPassword(e.target.value)}
+                      placeholder="Confirm New Password"
+                      aria-label="Confirm new password"
+                      className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                    />
+                  </div>
+
+                  {error && (
+                    <p className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+                      {error}
+                    </p>
+                  )}
+
+                  {resetNotice && (
+                    <p className="rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs font-medium text-sky-800">
+                      {resetNotice}
+                    </p>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-5 text-sm font-bold text-white shadow-md shadow-sky-600/20 hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
+                  >
+                    {isSubmitting ? 'Updating Password...' : 'Confirm Reset & Update Password'}
+                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                  </button>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError('');
+                        setResetStep('request');
+                      }}
+                      className="font-semibold text-slate-600 hover:text-sky-700 cursor-pointer"
+                    >
+                      Request a new code
+                    </button>
+                    <div className="flex items-center gap-3">
+                      <a
+                        href={OFFICIAL_TELEGRAM_GROUP_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold text-sky-700 hover:underline"
+                      >
+                        <Send className="h-3 w-3" aria-hidden="true" />
+                        Telegram Support
+                      </a>
+                      <a
+                        href={OFFICIAL_WHATSAPP_GROUP_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:underline"
+                      >
+                        <MessageCircle className="h-3 w-3" aria-hidden="true" />
+                        WhatsApp
+                      </a>
+                    </div>
+                  </div>
+                </form>
+              )}
             </div>
+          ) : (
+            <>
+              {!isAdminLogin && (
+                <div
+                  role="tablist"
+                  aria-label="Account authentication mode"
+                  className="mt-5 grid grid-cols-2 gap-1.5 rounded-2xl bg-sky-50 p-1.5"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveMode === 'login'}
+                    onClick={() => {
+                      setMode('login');
+                      setError('');
+                    }}
+                    className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
+                      effectiveMode === 'login'
+                        ? 'bg-sky-600 text-white shadow-sm'
+                        : 'text-sky-900 hover:bg-sky-100/70'
+                    }`}
+                  >
+                    <LogIn className="h-4 w-4" aria-hidden="true" />
+                    Login
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveMode === 'register'}
+                    onClick={() => {
+                      setMode('register');
+                      setError('');
+                    }}
+                    className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
+                      effectiveMode === 'register'
+                        ? 'bg-sky-600 text-white shadow-sm'
+                        : 'text-sky-900 hover:bg-sky-100/70'
+                    }`}
+                  >
+                    <UserPlus className="h-4 w-4" aria-hidden="true" />
+                    Register
+                  </button>
+                </div>
+              )}
 
-            <div className="relative">
-              <KeyRound
-                className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
-                aria-hidden="true"
-              />
-              <input
-                type={showPassword ? 'text' : 'password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Password"
-                aria-label="Password"
-                className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-11 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword((prev) => !prev)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                className="absolute top-1/2 right-1.5 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-sky-700 hover:bg-sky-50 cursor-pointer"
-              >
-                {showPassword ? (
-                  <EyeOff className="h-4 w-4" aria-hidden="true" />
-                ) : (
-                  <Eye className="h-4 w-4" aria-hidden="true" />
+              <form onSubmit={handleSubmit} className="mt-5 space-y-3.5">
+                {effectiveMode === 'register' && (
+                  <div className="relative">
+                    <User
+                      className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="Full Name (e.g., Sarah Namukasa)"
+                      aria-label="Full name"
+                      className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                    />
+                  </div>
                 )}
-              </button>
-            </div>
 
-            {effectiveMode === 'register' && (
-              <div className="space-y-1.5">
                 <div className="relative">
-                  <UserPlus
+                  <MessageSquare
                     className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
                     aria-hidden="true"
                   />
                   <input
-                    type="text"
-                    value={referralCode}
-                    onChange={(e) => setReferralCode(e.target.value)}
-                    placeholder="Sponsor Referral Code (Optional · From Invite Link)"
-                    aria-label="Sponsor referral code"
+                    type="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="07XXXXXXXX or +2567XXXXXXXX"
+                    aria-label="Phone number"
                     className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
                   />
                 </div>
-                <p className="px-1 text-[11px] text-slate-500">
-                  Your own personal referral code will be generated automatically by the system.
-                </p>
-              </div>
-            )}
 
-            {!isAdminLogin && (
-              <div className="flex items-center justify-between pt-1 text-xs">
-                <label className="inline-flex cursor-pointer items-center gap-2 text-slate-600">
-                  <input
-                    type="checkbox"
-                    checked={rememberMe}
-                    onChange={(e) => setRememberMe(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 accent-sky-600"
+                <div className="relative">
+                  <KeyRound
+                    className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                    aria-hidden="true"
                   />
-                  Remember me
-                </label>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Password"
+                    aria-label="Password"
+                    className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-11 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute top-1/2 right-1.5 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-sky-700 hover:bg-sky-50 cursor-pointer"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+
+                {effectiveMode === 'register' && (
+                  <div className="space-y-1.5">
+                    <div className="relative">
+                      <UserPlus
+                        className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="text"
+                        value={referralCode}
+                        onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
+                        required
+                        placeholder="Sponsor Referral Code (Required)"
+                        aria-label="Sponsor referral code"
+                        className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                      />
+                    </div>
+                    <p className="px-1 text-[11px] text-slate-500">
+                      {urlRef
+                        ? `Invite code ${urlRef} filled automatically. Your own referral code is also generated automatically.`
+                        : 'A valid sponsor referral code is required. Your own personal referral code will be generated automatically.'}
+                    </p>
+                  </div>
+                )}
+
+                {!isAdminLogin && (
+                  <div className="flex items-center justify-between pt-1 text-xs">
+                    <label className="inline-flex cursor-pointer items-center gap-2 text-slate-600">
+                      <input
+                        type="checkbox"
+                        checked={rememberMe}
+                        onChange={(e) => setRememberMe(e.target.checked)}
+                        className="h-4 w-4 rounded border-slate-300 accent-sky-600"
+                      />
+                      Remember me
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError('');
+                        setResetNotice('');
+                        setResetStep('request');
+                        setIsResetMode(true);
+                      }}
+                      className="font-semibold text-sky-700 hover:text-sky-800 cursor-pointer"
+                    >
+                      Forgot password?
+                    </button>
+                  </div>
+                )}
+
+                {error && (
+                  <p className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+                    {error}
+                  </p>
+                )}
+
+                {resetNotice && (
+                  <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
+                    {resetNotice}
+                  </p>
+                )}
+
                 <button
-                  type="button"
-                  onClick={() =>
-                    setResetNotice(
-                      'Enter your phone number above and contact Crest Foam support or register a new account.'
-                    )
-                  }
-                  className="font-semibold text-sky-700 hover:text-sky-800 cursor-pointer"
+                  type="submit"
+                  disabled={isSubmitting}
+                  className={`mt-2 inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl px-5 text-sm font-bold text-white shadow-md transition-colors disabled:opacity-60 cursor-pointer ${
+                    isAdminLogin
+                      ? 'bg-slate-900 shadow-slate-900/20 hover:bg-slate-800'
+                      : 'bg-sky-600 shadow-sky-600/20 hover:bg-sky-700'
+                  }`}
                 >
-                  Forgot password?
+                  {isSubmitting
+                    ? 'Signing in...'
+                    : isAdminLogin
+                    ? 'Sign In to Admin Console'
+                    : effectiveMode === 'login'
+                    ? 'Login'
+                    : 'Register & Claim 5,000 UGX'}
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </button>
-              </div>
-            )}
+              </form>
 
-            {error && (
-              <p className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
-                {error}
-              </p>
-            )}
-
-            {resetNotice && (
-              <p className="rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs font-medium text-sky-800">
-                {resetNotice}
-              </p>
-            )}
-
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className={`mt-2 inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl px-5 text-sm font-bold text-white shadow-md transition-colors disabled:opacity-60 cursor-pointer ${
-                isAdminLogin
-                  ? 'bg-slate-900 shadow-slate-900/20 hover:bg-slate-800'
-                  : 'bg-sky-600 shadow-sky-600/20 hover:bg-sky-700'
-              }`}
-            >
-              {isSubmitting
-                ? 'Signing in...'
-                : isAdminLogin
-                ? 'Sign In to Admin Console'
-                : effectiveMode === 'login'
-                ? 'Login'
-                : 'Register & Claim 5,000 UGX'}
-              <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </form>
-
-          {isAdminLogin ? (
-            <div className="mt-4 flex flex-col items-center gap-2 text-center text-xs text-slate-600">
-              {onExitAdminLogin && (
-                <button
-                  type="button"
-                  onClick={onExitAdminLogin}
-                  className="font-semibold text-sky-700 hover:underline cursor-pointer"
-                >
-                  Return to Investor Portal
-                </button>
+              {isAdminLogin ? (
+                <div className="mt-4 flex flex-col items-center gap-2 text-center text-xs text-slate-600">
+                  {onExitAdminLogin && (
+                    <button
+                      type="button"
+                      onClick={onExitAdminLogin}
+                      className="font-semibold text-sky-700 hover:underline cursor-pointer"
+                    >
+                      Return to Investor Portal
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="mt-4 flex flex-col items-center gap-2 text-center text-xs text-slate-600">
+                  <p>
+                    {effectiveMode === 'login' ? "Don't have an account? " : 'Already have an account? '}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode(effectiveMode === 'login' ? 'register' : 'login');
+                        setError('');
+                      }}
+                      className="font-bold text-sky-700 hover:underline cursor-pointer"
+                    >
+                      {effectiveMode === 'login' ? 'Register Now' : 'Login'}
+                    </button>
+                  </p>
+                  {onEnterAdminLogin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError('');
+                        onEnterAdminLogin();
+                      }}
+                      className="inline-flex items-center gap-1.5 pt-1 font-bold text-slate-700 hover:text-sky-700 cursor-pointer"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
+                      Admin Console Sign In
+                    </button>
+                  )}
+                </div>
               )}
-            </div>
-          ) : (
-            <div className="mt-4 flex flex-col items-center gap-2 text-center text-xs text-slate-600">
-              <p>
-                {effectiveMode === 'login' ? "Don't have an account? " : 'Already have an account? '}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode(effectiveMode === 'login' ? 'register' : 'login');
-                    setError('');
-                  }}
-                  className="font-bold text-sky-700 hover:underline cursor-pointer"
-                >
-                  {effectiveMode === 'login' ? 'Register Now' : 'Login'}
-                </button>
-              </p>
-              <button
-                type="button"
-                disabled={isSubmitting}
-                onClick={() =>
-                  onAuthenticate({
-                    mode: 'demo',
-                    name: 'Crest Investor',
-                    phone: '+256772000111',
-                    password: '',
-                    referralCode: '',
-                  })
-                }
-                className="font-semibold text-slate-500 hover:text-sky-700 cursor-pointer"
-              >
-                Continue with Preview Investor Account
-              </button>
-              {onEnterAdminLogin && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setError('');
-                    onEnterAdminLogin();
-                  }}
-                  className="inline-flex items-center gap-1.5 pt-1 font-bold text-slate-700 hover:text-sky-700 cursor-pointer"
-                >
-                  <ShieldCheck className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
-                  Admin Console Sign In
-                </button>
-              )}
-            </div>
+            </>
           )}
         </div>
 

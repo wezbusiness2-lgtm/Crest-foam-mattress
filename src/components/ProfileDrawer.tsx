@@ -41,6 +41,10 @@ interface ProfileDrawerProps {
   onOpenWalletAction: (mode: 'deposit' | 'withdraw') => void;
   onOpenRateSheet: () => void;
   onOpenAdminLogin?: () => void;
+  onChangePassword: (
+    currentPassword: string,
+    newPassword: string
+  ) => Promise<{ ok: boolean; message: string }>;
   onLogout: () => void;
 }
 
@@ -57,6 +61,7 @@ export function ProfileDrawer({
   onOpenWalletAction,
   onOpenRateSheet,
   onOpenAdminLogin,
+  onChangePassword,
   onLogout,
 }: ProfileDrawerProps) {
   const [subView, setSubView] = useState<
@@ -75,6 +80,9 @@ export function ProfileDrawer({
   const [bindError, setBindError] = useState('');
   const [currentPass, setCurrentPass] = useState('');
   const [newPass, setNewPass] = useState('');
+  const [confirmPass, setConfirmPass] = useState('');
+  const [isUpdatingPass, setIsUpdatingPass] = useState(false);
+  const [passError, setPassError] = useState('');
   const [savedMsg, setSavedMsg] = useState('');
 
   if (!isOpen) return null;
@@ -83,6 +91,7 @@ export function ProfileDrawer({
     setSubView('menu');
     setSavedMsg('');
     setBindError('');
+    setPassError('');
     onClose();
   };
 
@@ -111,12 +120,33 @@ export function ProfileDrawer({
     }
   };
 
-  const handleSavePassword = (e: React.FormEvent) => {
+  const handleSavePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newPass.trim().length < 4) return;
-    setCurrentPass('');
-    setNewPass('');
-    setSavedMsg('Account password updated securely.');
+    setSavedMsg('');
+    setPassError('');
+    if (!currentPass) {
+      setPassError('Enter your current password.');
+      return;
+    }
+    if (newPass.trim().length < 6) {
+      setPassError('New password must be at least 6 characters.');
+      return;
+    }
+    if (newPass !== confirmPass) {
+      setPassError('New password and confirmation do not match.');
+      return;
+    }
+    setIsUpdatingPass(true);
+    const res = await onChangePassword(currentPass, newPass);
+    setIsUpdatingPass(false);
+    if (res.ok) {
+      setCurrentPass('');
+      setNewPass('');
+      setConfirmPass('');
+      setSavedMsg(res.message);
+    } else {
+      setPassError(res.message);
+    }
   };
 
   return (
@@ -272,7 +302,11 @@ export function ProfileDrawer({
 
             <button
               type="button"
-              onClick={() => setSubView('security')}
+              onClick={() => {
+                setSavedMsg('');
+                setPassError('');
+                setSubView('security');
+              }}
               className="flex min-h-[58px] w-full items-center justify-between gap-3 rounded-2xl px-3 py-2.5 text-left transition-colors hover:bg-sky-50/70 cursor-pointer"
             >
               <div className="flex items-center gap-3.5">
@@ -544,7 +578,7 @@ export function ProfileDrawer({
             </div>
             <div>
               <label htmlFor="sec-new" className="block text-xs font-medium text-slate-600">
-                New Password
+                New Password (min 6 characters)
               </label>
               <input
                 id="sec-new"
@@ -555,6 +589,24 @@ export function ProfileDrawer({
                 className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
               />
             </div>
+            <div>
+              <label htmlFor="sec-confirm" className="block text-xs font-medium text-slate-600">
+                Confirm New Password
+              </label>
+              <input
+                id="sec-confirm"
+                type="password"
+                value={confirmPass}
+                onChange={(e) => setConfirmPass(e.target.value)}
+                required
+                className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
+              />
+            </div>
+            {passError && (
+              <p className="rounded-xl bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-700">
+                {passError}
+              </p>
+            )}
             {savedMsg && (
               <p className="rounded-xl bg-emerald-50 px-3.5 py-2 text-xs font-medium text-emerald-700">
                 {savedMsg}
@@ -562,9 +614,10 @@ export function ProfileDrawer({
             )}
             <button
               type="submit"
-              className="min-h-[44px] w-full rounded-xl bg-sky-600 text-sm font-semibold text-white hover:bg-sky-700 cursor-pointer"
+              disabled={isUpdatingPass}
+              className="min-h-[44px] w-full rounded-xl bg-sky-600 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
             >
-              Update Password
+              {isUpdatingPass ? 'Updating Password...' : 'Update Password'}
             </button>
           </form>
         )}

@@ -60,6 +60,7 @@ import {
   AdminTransactionRecord,
   InvitedMemberResult,
   ObPayAdminConfig,
+  PasswordResetRequestRecord,
 } from './components/AdminDashboard';
 
 type AppTab = 'home' | 'search' | 'team' | 'calculator';
@@ -98,16 +99,9 @@ function detectAdminRoute(): boolean {
   return params.get('admin') === '1' || path === '/admin';
 }
 
-function detectRefParam(): boolean {
-  if (typeof window === 'undefined') return false;
-  return Boolean(new URLSearchParams(window.location.search).get('ref')?.trim());
-}
-
 export default function App() {
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => detectAdminRoute());
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(
-    () => !detectAdminRoute() && !detectRefParam()
-  );
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [gatewayConfigured, setGatewayConfigured] = useState(false);
   const [activeTab, setActiveTab] = useState<AppTab>('home');
@@ -163,6 +157,7 @@ export default function App() {
   });
   const [adminInvestors, setAdminInvestors] = useState<AdminInvestorRecord[]>([]);
   const [adminTransactions, setAdminTransactions] = useState<AdminTransactionRecord[]>([]);
+  const [adminResetRequests, setAdminResetRequests] = useState<PasswordResetRequestRecord[]>([]);
   const [adminInviteSummary, setAdminInviteSummary] = useState<{
     inviteCode: string;
     referrals: ReferralMember[];
@@ -260,6 +255,9 @@ export default function App() {
       const savedToken = window.sessionStorage.getItem('crest_session_token');
       const params = new URLSearchParams(window.location.search);
       const refParam = params.get('ref');
+      if (refParam && refParam.trim()) {
+        window.sessionStorage.setItem('crest_pending_ref', refParam.trim().toUpperCase());
+      }
       const adminRoute = detectAdminRoute();
       if (!cancelled) {
         setIsAdminRoute(adminRoute);
@@ -283,30 +281,16 @@ export default function App() {
               void fetchAdminOverview(token);
             }
           }
+        } else if (!cancelled && !meRes.ok) {
+          window.sessionStorage.removeItem('crest_session_token');
         }
       }
 
       if (!token) {
-        if ((refParam && refParam.trim()) || adminRoute) {
-          if (!cancelled) {
-            setIsAuthenticated(false);
-          }
-          return;
+        if (!cancelled) {
+          setIsAuthenticated(false);
         }
-        const res = await apiFetch<{ token: string; account: ServerAccountPayload }>(
-          '/api/auth/session',
-          {
-            method: 'POST',
-            body: JSON.stringify({ mode: 'demo' }),
-          }
-        );
-        if (cancelled || !res.ok || !res.data) return;
-
-        token = res.data.token;
-        window.sessionStorage.setItem('crest_session_token', token);
-        setSessionToken(token);
-        applyServerAccount(res.data.account);
-        setIsAuthenticated(true);
+        return;
       }
 
       const statusRes = await apiFetch<{ gatewayConfigured: boolean }>(
@@ -407,6 +391,7 @@ export default function App() {
       metrics: AdminMetrics;
       investors: AdminInvestorRecord[];
       transactions?: AdminTransactionRecord[];
+      passwordResetRequests?: PasswordResetRequestRecord[];
       adminInvite?: {
         inviteCode: string;
         referrals: ReferralMember[];
@@ -422,6 +407,9 @@ export default function App() {
       setAdminInvestors(res.data.investors);
       if (Array.isArray(res.data.transactions)) {
         setAdminTransactions(res.data.transactions);
+      }
+      if (Array.isArray(res.data.passwordResetRequests)) {
+        setAdminResetRequests(res.data.passwordResetRequests);
       }
       if (res.data.adminInvite) {
         setAdminInviteSummary(res.data.adminInvite);
@@ -475,6 +463,9 @@ export default function App() {
       return { ok: false, error: res.error || 'Authentication failed.' };
     }
 
+    if (mode === 'register') {
+      window.sessionStorage.removeItem('crest_pending_ref');
+    }
     window.sessionStorage.setItem('crest_session_token', res.data.token);
     setSessionToken(res.data.token);
     applyServerAccount(res.data.account);
@@ -737,6 +728,7 @@ export default function App() {
         metrics: AdminMetrics;
         investors: AdminInvestorRecord[];
         transactions?: AdminTransactionRecord[];
+        passwordResetRequests?: PasswordResetRequestRecord[];
         adminInvite?: {
           inviteCode: string;
           referrals: ReferralMember[];
@@ -757,6 +749,9 @@ export default function App() {
     setAdminInvestors(res.data.investors);
     if (Array.isArray(res.data.transactions)) {
       setAdminTransactions(res.data.transactions);
+    }
+    if (Array.isArray(res.data.passwordResetRequests)) {
+      setAdminResetRequests(res.data.passwordResetRequests);
     }
     if (res.data.adminInvite) {
       setAdminInviteSummary(res.data.adminInvite);
@@ -919,6 +914,80 @@ export default function App() {
     applyAdminResponse(res, 'Could not query OBPay account details.');
   };
 
+  const handleRequestPasswordReset = async (
+    phone: string
+  ): Promise<{ ok: boolean; message?: string; error?: string }> => {
+    const res = await apiFetch<{ ok: boolean; message?: string }>(
+      '/api/auth/password-reset/request',
+      {
+        method: 'POST',
+        body: JSON.stringify({ phone }),
+      }
+    );
+    if (!res.ok || !res.data) {
+      return { ok: false, error: res.error || 'Could not initiate password reset.' };
+    }
+    return { ok: true, message: res.data.message };
+  };
+
+  const handleConfirmPasswordReset = async (payload: {
+    phone: string;
+    code: string;
+    newPassword: string;
+  }): Promise<{ ok: boolean; message?: string; error?: string }> => {
+    const res = await apiFetch<{ ok: boolean; message?: string }>(
+      '/api/auth/password-reset/confirm',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    if (!res.ok || !res.data) {
+      return { ok: false, error: res.error || 'Could not reset password.' };
+    }
+    return { ok: true, message: res.data.message };
+  };
+
+  const handleChangePassword = async (
+    currentPassword: string,
+    newPassword: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    const res = await apiFetch<{ ok: boolean; token?: string; message?: string }>(
+      '/api/account/change-password',
+      {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword }),
+      }
+    );
+    if (!res.ok || !res.data) {
+      return { ok: false, message: res.error || 'Could not update password.' };
+    }
+    if (res.data.token) {
+      window.sessionStorage.setItem('crest_session_token', res.data.token);
+      setSessionToken(res.data.token);
+    }
+    showToast('success', res.data.message || 'Password updated securely.');
+    return { ok: true, message: res.data.message || 'Account password updated securely.' };
+  };
+
+  const handleAdminResetInvestorPassword = async (
+    investorId: string,
+    mode: 'code' | 'direct',
+    newPassword?: string
+  ) => {
+    const res = await apiFetch<{
+      metrics: AdminMetrics;
+      investors: AdminInvestorRecord[];
+      transactions?: AdminTransactionRecord[];
+      passwordResetRequests?: PasswordResetRequestRecord[];
+      message?: string;
+    }>(`/api/admin/investors/${encodeURIComponent(investorId)}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify({ mode, newPassword }),
+    });
+    applyAdminResponse(res, 'Could not reset member password.');
+  };
+
   const handleEnterAdminLogin = () => {
     window.history.replaceState({}, document.title, '/?admin=1');
     setIsProfileOpen(false);
@@ -940,6 +1009,8 @@ export default function App() {
         onEnterAdminLogin={handleEnterAdminLogin}
         onExitAdminLogin={handleExitAdminLogin}
         onAuthenticate={handleAuthenticate}
+        onRequestPasswordReset={handleRequestPasswordReset}
+        onConfirmPasswordReset={handleConfirmPasswordReset}
       />
     );
   }
@@ -975,6 +1046,7 @@ export default function App() {
     });
     setAdminInvestors([]);
     setAdminTransactions([]);
+    setAdminResetRequests([]);
     setAdminInviteSummary({ inviteCode: '', referrals: [], referralEarnings: 0 });
     setIsProfileOpen(false);
     setTxModal({ open: false, mode: 'deposit' });
@@ -1029,6 +1101,7 @@ export default function App() {
             metrics={adminMetrics}
             investors={adminInvestors}
             transactions={adminTransactions}
+            passwordResetRequests={adminResetRequests}
             adminInviteCode={adminInviteSummary.inviteCode || inviteCode}
             adminReferrals={adminInviteSummary.referrals}
             adminReferralEarnings={adminInviteSummary.referralEarnings}
@@ -1044,6 +1117,7 @@ export default function App() {
             onGrantFreePlan={handleAdminGrantFreePlan}
             onRemovePlan={handleAdminRemovePlan}
             onToggleFreeze={handleAdminToggleFreeze}
+            onResetInvestorPassword={handleAdminResetInvestorPassword}
             onDeleteAccount={handleAdminDeleteAccount}
             onLogout={handleLogout}
           />
@@ -1574,6 +1648,7 @@ export default function App() {
         onOpenWalletAction={(mode) => setTxModal({ open: true, mode })}
         onOpenRateSheet={() => setIsRateCardOpen(true)}
         onOpenAdminLogin={handleEnterAdminLogin}
+        onChangePassword={handleChangePassword}
         onLogout={handleLogout}
       />
 
