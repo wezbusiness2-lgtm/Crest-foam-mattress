@@ -27,6 +27,7 @@ import {
 
 interface AuthScreenProps {
   isAdminLogin?: boolean;
+  adminExists?: boolean | null;
   onEnterAdminLogin?: () => void;
   onExitAdminLogin?: () => void;
   onAuthenticate: (payload: {
@@ -35,6 +36,11 @@ interface AuthScreenProps {
     phone: string;
     password: string;
     referralCode: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onRegisterAdmin?: (payload: {
+    name: string;
+    phone: string;
+    password: string;
   }) => Promise<{ ok: boolean; error?: string }>;
   onRequestPasswordReset: (
     phone: string
@@ -48,9 +54,11 @@ interface AuthScreenProps {
 
 export function AuthScreen({
   isAdminLogin = false,
+  adminExists = true,
   onEnterAdminLogin,
   onExitAdminLogin,
   onAuthenticate,
+  onRegisterAdmin,
   onRequestPasswordReset,
   onConfirmPasswordReset,
 }: AuthScreenProps) {
@@ -76,6 +84,7 @@ export function AuthScreen({
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [referralCode, setReferralCode] = useState(urlRef);
   const [rememberMe, setRememberMe] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
@@ -83,7 +92,8 @@ export function AuthScreen({
   const [error, setError] = useState('');
   const [resetNotice, setResetNotice] = useState('');
 
-  const effectiveMode = isAdminLogin ? 'login' : mode;
+  const isAdminFirstRun = isAdminLogin && adminExists === false;
+  const effectiveMode = isAdminFirstRun ? 'register' : isAdminLogin ? 'login' : mode;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -92,6 +102,37 @@ export function AuthScreen({
     const cleanedPhone = phone.replace(/\s+/g, '');
     if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone)) {
       setError('Enter a valid Ugandan phone number (07XXXXXXXX or +2567XXXXXXXX).');
+      return;
+    }
+
+    if (isAdminFirstRun) {
+      if (name.trim().length < 2) {
+        setError('Enter your Administrator full name.');
+        return;
+      }
+      if (password.trim().length < 6) {
+        setError('Administrator password must be at least 6 characters.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('Password and confirmation do not match.');
+        return;
+      }
+      if (!onRegisterAdmin) {
+        setError('Admin registration handler is unavailable.');
+        return;
+      }
+      setError('');
+      setIsSubmitting(true);
+      const res = await onRegisterAdmin({
+        name: name.trim(),
+        phone: cleanedPhone,
+        password,
+      });
+      setIsSubmitting(false);
+      if (!res.ok) {
+        setError(res.error || 'Could not register Admin account.');
+      }
       return;
     }
 
@@ -233,7 +274,11 @@ export function AuthScreen({
             <div className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-900 px-4 py-3 text-white">
               <ShieldCheck className="h-5 w-5 shrink-0 text-sky-400" aria-hidden="true" />
               <p className="text-center text-xs font-bold leading-snug tracking-wide">
-                ADMIN SIGN IN · ENTER ADMIN PHONE &amp; PASSWORD
+                {adminExists === null
+                  ? 'CHECKING ADMIN CONSOLE STATUS...'
+                  : isAdminFirstRun
+                  ? 'REGISTER ADMIN ACCOUNT · ONE-TIME SETUP'
+                  : 'ADMIN SIGN IN · ENTER ADMIN PHONE & PASSWORD'}
               </p>
               <ShieldCheck className="h-5 w-5 shrink-0 text-sky-400" aria-hidden="true" />
             </div>
@@ -508,7 +553,11 @@ export function AuthScreen({
                       type="text"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      placeholder="Full Name (e.g., Sarah Namukasa)"
+                      placeholder={
+                        isAdminFirstRun
+                          ? 'Administrator Full Name'
+                          : 'Full Name (e.g., Sarah Namukasa)'
+                      }
                       aria-label="Full name"
                       className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
                     />
@@ -539,7 +588,9 @@ export function AuthScreen({
                     type={showPassword ? 'text' : 'password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Password"
+                    placeholder={
+                      isAdminFirstRun ? 'Create Admin Password (min 6 characters)' : 'Password'
+                    }
                     aria-label="Password"
                     className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-11 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
                   />
@@ -557,7 +608,29 @@ export function AuthScreen({
                   </button>
                 </div>
 
-                {effectiveMode === 'register' && (
+                {isAdminFirstRun && (
+                  <div className="space-y-1.5">
+                    <div className="relative">
+                      <KeyRound
+                        className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Confirm Admin Password"
+                        aria-label="Confirm admin password"
+                        className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                      />
+                    </div>
+                    <p className="px-1 text-[11px] text-slate-500">
+                      This one-time setup registers the main Admin account and generates your system referral code automatically. Admin registration locks permanently after completion.
+                    </p>
+                  </div>
+                )}
+
+                {!isAdminLogin && effectiveMode === 'register' && (
                   <div className="space-y-1.5">
                     <div className="relative">
                       <UserPlus
@@ -622,7 +695,7 @@ export function AuthScreen({
 
                 <button
                   type="submit"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || (isAdminLogin && adminExists === null)}
                   className={`mt-2 inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl px-5 text-sm font-bold text-white shadow-md transition-colors disabled:opacity-60 cursor-pointer ${
                     isAdminLogin
                       ? 'bg-slate-900 shadow-slate-900/20 hover:bg-slate-800'
@@ -630,9 +703,13 @@ export function AuthScreen({
                   }`}
                 >
                   {isSubmitting
-                    ? 'Signing in...'
+                    ? isAdminFirstRun
+                      ? 'Registering Admin...'
+                      : 'Signing in...'
                     : isAdminLogin
-                    ? 'Sign In to Admin Console'
+                    ? isAdminFirstRun
+                      ? 'Register Admin Account'
+                      : 'Sign In to Admin Console'
                     : effectiveMode === 'login'
                     ? 'Login'
                     : 'Register & Claim 5,000 UGX'}
@@ -677,7 +754,7 @@ export function AuthScreen({
                       className="inline-flex items-center gap-1.5 pt-1 font-bold text-slate-700 hover:text-sky-700 cursor-pointer"
                     >
                       <ShieldCheck className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
-                      Admin Console Sign In
+                      {adminExists === false ? 'Register Admin Console' : 'Admin Console Sign In'}
                     </button>
                   )}
                 </div>

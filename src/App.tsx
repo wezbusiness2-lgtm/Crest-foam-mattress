@@ -101,6 +101,7 @@ function detectAdminRoute(): boolean {
 
 export default function App() {
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => detectAdminRoute());
+  const [adminExists, setAdminExists] = useState<boolean | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [gatewayConfigured, setGatewayConfigured] = useState(false);
@@ -261,6 +262,13 @@ export default function App() {
       const adminRoute = detectAdminRoute();
       if (!cancelled) {
         setIsAdminRoute(adminRoute);
+      }
+
+      const adminStatusRes = await apiFetch<{ adminExists: boolean }>('/api/auth/admin-status', {
+        method: 'GET',
+      });
+      if (!cancelled && adminStatusRes.ok && adminStatusRes.data) {
+        setAdminExists(Boolean(adminStatusRes.data.adminExists));
       }
 
       if (savedToken) {
@@ -495,6 +503,49 @@ export default function App() {
           : 'Signed in to your Crest Foam account.'
       );
     }
+    return { ok: true };
+  };
+
+  const handleRegisterAdmin = async ({
+    name,
+    phone,
+    password,
+  }: {
+    name: string;
+    phone: string;
+    password: string;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await apiFetch<{ token: string; account: ServerAccountPayload }>(
+      '/api/auth/admin-register',
+      {
+        method: 'POST',
+        body: JSON.stringify({ name, phone, password }),
+      }
+    );
+
+    if (!res.ok || !res.data) {
+      if (res.error?.toLowerCase().includes('already registered')) {
+        setAdminExists(true);
+      }
+      return { ok: false, error: res.error || 'Could not register Admin account.' };
+    }
+
+    window.sessionStorage.setItem('crest_session_token', res.data.token);
+    setSessionToken(res.data.token);
+    setAdminExists(true);
+    applyServerAccount(res.data.account);
+    setIsAuthenticated(true);
+    void apiFetch<{ gatewayConfigured: boolean }>(
+      '/api/payments/status',
+      { method: 'GET' },
+      res.data.token
+    ).then((statusRes) => {
+      if (statusRes.ok && statusRes.data) {
+        setGatewayConfigured(statusRes.data.gatewayConfigured);
+      }
+    });
+    void fetchAdminOverview(res.data.token);
+    showToast('success', 'Admin account registered and signed in.');
     return { ok: true };
   };
 
@@ -988,6 +1039,15 @@ export default function App() {
     applyAdminResponse(res, 'Could not reset member password.');
   };
 
+  const fetchAdminStatus = async () => {
+    const adminStatusRes = await apiFetch<{ adminExists: boolean }>('/api/auth/admin-status', {
+      method: 'GET',
+    });
+    if (adminStatusRes.ok && adminStatusRes.data) {
+      setAdminExists(Boolean(adminStatusRes.data.adminExists));
+    }
+  };
+
   const handleEnterAdminLogin = () => {
     window.history.replaceState({}, document.title, '/?admin=1');
     setIsProfileOpen(false);
@@ -995,6 +1055,7 @@ export default function App() {
     setIsRateCardOpen(false);
     setIsAdminRoute(true);
     setIsAuthenticated(false);
+    void fetchAdminStatus();
   };
 
   const handleExitAdminLogin = () => {
@@ -1006,9 +1067,11 @@ export default function App() {
     return (
       <AuthScreen
         isAdminLogin={isAdminRoute}
+        adminExists={adminExists}
         onEnterAdminLogin={handleEnterAdminLogin}
         onExitAdminLogin={handleExitAdminLogin}
         onAuthenticate={handleAuthenticate}
+        onRegisterAdmin={handleRegisterAdmin}
         onRequestPasswordReset={handleRequestPasswordReset}
         onConfirmPasswordReset={handleConfirmPasswordReset}
       />
@@ -1052,6 +1115,7 @@ export default function App() {
     setTxModal({ open: false, mode: 'deposit' });
     setIsRateCardOpen(false);
     setIsAuthenticated(false);
+    void fetchAdminStatus();
   };
 
   if (accountRole === 'admin') {

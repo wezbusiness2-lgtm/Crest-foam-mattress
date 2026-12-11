@@ -152,26 +152,96 @@ function getEffectiveSubMerchantId(): string | undefined {
   return saved || undefined;
 }
 
+const STORE_KEY = 'crest_foam_store_v1';
 const STORE_FILE_PATH =
   process.env.CREST_STORE_PATH?.trim() ||
   (process.env.VERCEL === '1'
     ? '/tmp/crest-foam-store.json'
     : path.resolve(import.meta.dirname, '.crest-data', 'store.json'));
 
+interface StorePayload {
+  accounts?: InvestorAccount[];
+  pendingPayments?: PendingPayment[];
+  passwordResetRequests?: PasswordResetRequest[];
+  obPaySubMerchantId?: string;
+}
+
+function getRemoteKvConfig(): { url: string; token: string } | null {
+  const rawUrl =
+    process.env.KV_REST_API_URL?.trim() ||
+    process.env.UPSTASH_REDIS_REST_URL?.trim() ||
+    '';
+  const rawToken =
+    process.env.KV_REST_API_TOKEN?.trim() ||
+    process.env.UPSTASH_REDIS_REST_TOKEN?.trim() ||
+    '';
+  if (!rawUrl || !rawToken) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return null;
+    return { url: parsed.origin + parsed.pathname.replace(/\/+$/, ''), token: rawToken };
+  } catch {
+    return null;
+  }
+}
+
+function buildStorePayload(): StorePayload {
+  const now = Date.now();
+  const activeResets = [...passwordResetRequests.values()].filter(
+    (req) => req.status === 'pending' && req.expiresAtMs > now
+  );
+  return {
+    accounts: [...accountsById.values()],
+    pendingPayments: [...pendingPayments.values()],
+    passwordResetRequests: activeResets,
+    obPaySubMerchantId,
+  };
+}
+
+function applyStorePayload(parsed: StorePayload, replaceExisting = false): void {
+  if (replaceExisting) {
+    accountsById.clear();
+    accountIdByPhone.clear();
+    pendingPayments.clear();
+    passwordResetRequests.clear();
+  }
+  if (typeof parsed.obPaySubMerchantId === 'string') {
+    obPaySubMerchantId = parsed.obPaySubMerchantId.trim();
+  }
+  if (Array.isArray(parsed.accounts)) {
+    for (const acct of parsed.accounts) {
+      if (!acct || typeof acct.id !== 'string' || typeof acct.phone !== 'string') continue;
+      accountsById.set(acct.id, acct);
+      accountIdByPhone.set(normalizePhoneKey(acct.phone), acct.id);
+    }
+  }
+  if (Array.isArray(parsed.pendingPayments)) {
+    for (const payment of parsed.pendingPayments) {
+      if (!payment || typeof payment.txRef !== 'string') continue;
+      pendingPayments.set(payment.txRef, payment);
+    }
+  }
+  if (Array.isArray(parsed.passwordResetRequests)) {
+    const now = Date.now();
+    for (const resetReq of parsed.passwordResetRequests) {
+      if (
+        !resetReq ||
+        typeof resetReq.accountId !== 'string' ||
+        resetReq.status !== 'pending' ||
+        resetReq.expiresAtMs <= now
+      ) {
+        continue;
+      }
+      passwordResetRequests.set(resetReq.accountId, resetReq);
+    }
+  }
+}
+
 function saveStore(): void {
   try {
     const dir = path.dirname(STORE_FILE_PATH);
     fs.mkdirSync(dir, { recursive: true });
-    const now = Date.now();
-    const activeResets = [...passwordResetRequests.values()].filter(
-      (req) => req.status === 'pending' && req.expiresAtMs > now
-    );
-    const payload = {
-      accounts: [...accountsById.values()],
-      pendingPayments: [...pendingPayments.values()],
-      passwordResetRequests: activeResets,
-      obPaySubMerchantId,
-    };
+    const payload = buildStorePayload();
     const tmpPath = `${STORE_FILE_PATH}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(payload), 'utf8');
     fs.renameSync(tmpPath, STORE_FILE_PATH);
@@ -185,44 +255,66 @@ function loadStore(): void {
     if (!fs.existsSync(STORE_FILE_PATH)) return;
     const raw = fs.readFileSync(STORE_FILE_PATH, 'utf8');
     if (!raw.trim()) return;
-    const parsed = JSON.parse(raw) as {
-      accounts?: InvestorAccount[];
-      pendingPayments?: PendingPayment[];
-      passwordResetRequests?: PasswordResetRequest[];
-      obPaySubMerchantId?: string;
-    };
-    if (typeof parsed.obPaySubMerchantId === 'string') {
-      obPaySubMerchantId = parsed.obPaySubMerchantId.trim();
-    }
-    if (Array.isArray(parsed.accounts)) {
-      for (const acct of parsed.accounts) {
-        if (!acct || typeof acct.id !== 'string' || typeof acct.phone !== 'string') continue;
-        accountsById.set(acct.id, acct);
-        accountIdByPhone.set(normalizePhoneKey(acct.phone), acct.id);
-      }
-    }
-    if (Array.isArray(parsed.pendingPayments)) {
-      for (const payment of parsed.pendingPayments) {
-        if (!payment || typeof payment.txRef !== 'string') continue;
-        pendingPayments.set(payment.txRef, payment);
-      }
-    }
-    if (Array.isArray(parsed.passwordResetRequests)) {
-      const now = Date.now();
-      for (const resetReq of parsed.passwordResetRequests) {
-        if (
-          !resetReq ||
-          typeof resetReq.accountId !== 'string' ||
-          resetReq.status !== 'pending' ||
-          resetReq.expiresAtMs <= now
-        ) {
-          continue;
-        }
-        passwordResetRequests.set(resetReq.accountId, resetReq);
-      }
-    }
+    const parsed = JSON.parse(raw) as StorePayload;
+    applyStorePayload(parsed, false);
   } catch {
     // Ignore corrupted store and allow clean seed
+  }
+}
+
+let inFlightRemoteLoad: Promise<void> | null = null;
+
+async function ensureStoreSynced(): Promise<void> {
+  const kv = getRemoteKvConfig();
+  if (!kv) return;
+  if (inFlightRemoteLoad) {
+    await inFlightRemoteLoad;
+    return;
+  }
+  inFlightRemoteLoad = (async () => {
+    try {
+      const resp = await fetch(kv.url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${kv.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(['GET', STORE_KEY]),
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as { result?: unknown };
+      if (typeof data.result === 'string' && data.result.trim()) {
+        const parsed = JSON.parse(data.result) as StorePayload;
+        applyStorePayload(parsed, true);
+        saveStore();
+      } else if (data.result === null) {
+        await saveRemoteStore();
+      }
+    } catch {
+      // Keep local/in-memory store if remote KV is temporarily unreachable
+    } finally {
+      inFlightRemoteLoad = null;
+    }
+  })();
+  await inFlightRemoteLoad;
+}
+
+async function saveRemoteStore(): Promise<void> {
+  const kv = getRemoteKvConfig();
+  if (!kv) return;
+  try {
+    await fetch(kv.url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${kv.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(['SET', STORE_KEY, JSON.stringify(buildStorePayload())]),
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch {
+    // Local file fallback remains intact
   }
 }
 
@@ -507,89 +599,11 @@ function generateSystemInviteCode(): string {
   return `CREST${Date.now().toString(36).toUpperCase().slice(-6)}`;
 }
 
-function seedDefaultAccount(): InvestorAccount {
-  const defaultPhone = '+256772000111';
-  const phoneKey = normalizePhoneKey(defaultPhone);
-  const existingId = accountIdByPhone.get(phoneKey);
-  if (existingId && accountsById.has(existingId)) {
-    return accountsById.get(existingId)!;
-  }
-  const id = 'acct-crest-demo';
-  const account: InvestorAccount = {
-    id,
-    role: 'investor',
-    name: 'Crest Investor',
-    phone: '+256 772 000 111',
-    passwordHash: hashPassword('crest-demo'),
-    inviteCode: generateSystemInviteCode(),
-    balance: FUNDING_CONSTANTS.registrationBonus,
-    depositBalance: 0,
-    totalInvested: 0,
-    totalEarnings: 0,
-    referralEarnings: 0,
-    checkedInToday: false,
-    withdrawFrozen: false,
-    createdAt: 'Today · Seeded',
-    registeredAtMs: 0,
-    activeInvestments: [],
-    referrals: [],
-    transactions: [
-      {
-        id: 'tx-welcome',
-        type: 'bonus',
-        label: 'Welcome Bonus',
-        amount: FUNDING_CONSTANTS.registrationBonus,
-        timestamp: 'Today · Active Account',
-        status: 'Verified by Admin',
-        verificationState: 'verified',
-      },
-    ],
-  };
-  accountsById.set(id, account);
-  accountIdByPhone.set(phoneKey, id);
-  return account;
-}
-
-function seedAdminAccount(): InvestorAccount {
-  const adminPhone = process.env.ADMIN_PHONE?.trim() || '+256700000001';
-  const configuredAdminPassword = process.env.ADMIN_PASSWORD?.trim();
-  const adminPassword = configuredAdminPassword || 'crest-admin-2026';
-  const phoneKey = normalizePhoneKey(adminPhone);
-  const existingId = accountIdByPhone.get(phoneKey);
-  if (existingId && accountsById.has(existingId)) {
-    const existing = accountsById.get(existingId)!;
-    if (configuredAdminPassword) {
-      existing.passwordHash = hashPassword(configuredAdminPassword);
-    }
-    return existing;
-  }
-  const id = 'acct-crest-admin';
-  const account: InvestorAccount = {
-    id,
-    role: 'admin',
-    name: 'Crest Foam Admin',
-    phone: adminPhone,
-    passwordHash: hashPassword(adminPassword),
-    inviteCode: generateSystemInviteCode(),
-    balance: 0,
-    depositBalance: 0,
-    totalInvested: 0,
-    totalEarnings: 0,
-    referralEarnings: 0,
-    checkedInToday: false,
-    withdrawFrozen: false,
-    createdAt: 'System Admin',
-    activeInvestments: [],
-    referrals: [],
-    transactions: [],
-  };
-  accountsById.set(id, account);
-  accountIdByPhone.set(phoneKey, id);
-  return account;
+function hasAdminAccount(): boolean {
+  return [...accountsById.values()].some((acct) => acct.role === 'admin');
 }
 
 loadStore();
-seedAdminAccount();
 saveStore();
 
 function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
@@ -634,7 +648,13 @@ function getSafeRedirectBase(req: Request): string {
     return configured.replace(/\/+$/, '');
   }
   const proto = req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
-  const rawHost = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
+  const forwardedHostRaw = req.headers['x-forwarded-host'];
+  const forwardedHost = Array.isArray(forwardedHostRaw)
+    ? forwardedHostRaw[0]
+    : typeof forwardedHostRaw === 'string'
+    ? forwardedHostRaw.split(',')[0].trim()
+    : '';
+  const rawHost = forwardedHost || (typeof req.headers.host === 'string' ? req.headers.host.trim() : '');
   const safeHost = /^[a-zA-Z0-9.-]+(:\d+)?$/.test(rawHost) ? rawHost : `localhost:${PORT}`;
   return `${proto}://${safeHost}`;
 }
@@ -785,15 +805,105 @@ export async function createApiApp() {
     })
   );
 
-  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+  app.use('/api', async (req: Request, res: Response, next: NextFunction) => {
+    await ensureStoreSynced();
     if (req.method === 'POST' || req.method === 'PATCH' || req.method === 'PUT' || req.method === 'DELETE') {
-      res.on('finish', () => {
+      let savedViaJson = false;
+      const originalJson = res.json.bind(res);
+      res.json = ((body?: unknown) => {
         if (res.statusCode >= 200 && res.statusCode < 400) {
+          savedViaJson = true;
           saveStore();
+          if (getRemoteKvConfig()) {
+            void saveRemoteStore().finally(() => {
+              originalJson(body);
+            });
+            return res;
+          }
+        }
+        return originalJson(body);
+      }) as Response['json'];
+
+      res.on('finish', () => {
+        if (!savedViaJson && res.statusCode >= 200 && res.statusCode < 400) {
+          saveStore();
+          void saveRemoteStore();
         }
       });
     }
     next();
+  });
+
+  // Check whether an administrator account has already been registered
+  app.get('/api/auth/admin-status', (_req: Request, res: Response) => {
+    res.json({ adminExists: hasAdminAccount() });
+  });
+
+  // One-time administrator registration (locks permanently once an admin exists)
+  app.post('/api/auth/admin-register', (req: Request, res: Response) => {
+    if (hasAdminAccount()) {
+      res.status(409).json({
+        error: 'An Administrator account is already registered. Sign in with your Admin credentials.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      name?: string;
+      phone?: string;
+      password?: string;
+    };
+
+    const cleanName = typeof body.name === 'string' ? body.name.trim() : '';
+    const rawPhone = typeof body.phone === 'string' ? body.phone.replace(/\s+/g, '') : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+
+    if (cleanName.length < 2 || cleanName.length > 80) {
+      res.status(400).json({ error: 'Enter a valid Administrator name (2–80 characters).' });
+      return;
+    }
+    if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(rawPhone)) {
+      res.status(400).json({ error: 'Enter a valid Ugandan phone number (07XXXXXXXX or +2567XXXXXXXX).' });
+      return;
+    }
+    if (password.trim().length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Administrator password must be between 6 and 128 characters.' });
+      return;
+    }
+
+    const phoneKey = normalizePhoneKey(rawPhone);
+    if (accountIdByPhone.has(phoneKey)) {
+      res.status(409).json({ error: 'An account with this phone number already exists.' });
+      return;
+    }
+
+    const id = 'acct-crest-admin';
+    const account: InvestorAccount = {
+      id,
+      role: 'admin',
+      name: cleanName,
+      phone: rawPhone,
+      passwordHash: hashPassword(password),
+      inviteCode: generateSystemInviteCode(),
+      balance: 0,
+      depositBalance: 0,
+      totalInvested: 0,
+      totalEarnings: 0,
+      referralEarnings: 0,
+      checkedInToday: false,
+      withdrawFrozen: false,
+      createdAt: 'System Admin',
+      registeredAtMs: Date.now(),
+      activeInvestments: [],
+      referrals: [],
+      transactions: [],
+    };
+
+    accountsById.set(id, account);
+    accountIdByPhone.set(phoneKey, id);
+
+    const token = signSessionToken(account.id);
+    res.status(201).json({ token, account: serializeAccount(account) });
   });
 
   // Bootstrap or sign into investor session
@@ -1065,12 +1175,6 @@ export async function createApiApp() {
     const account = accountsById.get(req.accountId!);
     if (!account) {
       res.status(404).json({ error: 'Account not found.' });
-      return;
-    }
-    if (account.role === 'admin' && process.env.ADMIN_PASSWORD?.trim()) {
-      res.status(400).json({
-        error: 'Administrator password is managed via server Secrets (ADMIN_PASSWORD).',
-      });
       return;
     }
 
@@ -1369,7 +1473,7 @@ export async function createApiApp() {
 
   // Payment Gateway Status (never exposes secret keys)
   app.get('/api/payments/status', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
-    const gatewayConfigured = Boolean(process.env.OBPAY_API_KEY);
+    const gatewayConfigured = Boolean(process.env.OBPAY_API_KEY?.trim());
     res.json({
       gatewayConfigured,
       provider: 'OBPay Uganda (UGX)',
@@ -2279,6 +2383,7 @@ export async function createApiApp() {
       },
       obpayConfig: {
         gatewayConfigured: Boolean(process.env.OBPAY_API_KEY?.trim()),
+        webhookConfigured: Boolean(process.env.OBPAY_WEBHOOK_SECRET?.trim()),
         subMerchantId: getEffectiveSubMerchantId() ?? '',
         source: process.env.OBPAY_SUB_MERCHANT_ID?.trim()
           ? 'env'
@@ -2315,7 +2420,9 @@ export async function createApiApp() {
   app.post('/api/admin/obpay-detect', requireAuth, requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
     const apiKey = process.env.OBPAY_API_KEY?.trim();
     if (!apiKey) {
-      res.status(400).json({ error: 'OBPAY_API_KEY is not configured on the server.' });
+      res.status(400).json({
+        error: 'OBPAY_API_KEY is not set on the server. Add OBPAY_API_KEY in Secrets / Vercel Environment Variables first.',
+      });
       return;
     }
 
@@ -2327,6 +2434,9 @@ export async function createApiApp() {
     };
 
     let accountSummary: Record<string, unknown> | null = null;
+    let authErrorStatus: number | null = null;
+    let anyOk = false;
+
     for (const endpoint of ['/sub-merchants', '/account']) {
       try {
         const resp = await fetch(`${OBPAY_BASE_URL}${endpoint}`, {
@@ -2337,7 +2447,12 @@ export async function createApiApp() {
           },
           signal: AbortSignal.timeout(10000),
         });
+        if (resp.status === 401 || resp.status === 403) {
+          authErrorStatus = resp.status;
+          continue;
+        }
         if (!resp.ok) continue;
+        anyOk = true;
         const json = (await resp.json()) as Record<string, unknown>;
         if (endpoint === '/account') {
           const dataObj = (json.data && typeof json.data === 'object' ? json.data : json) as Record<string, unknown>;
@@ -2369,19 +2484,39 @@ export async function createApiApp() {
       }
     }
 
+    if (!anyOk && authErrorStatus) {
+      res.status(400).json({
+        error: `OBPay rejected OBPAY_API_KEY (HTTP ${authErrorStatus}). Generate a fresh active API key in your OBPay Dashboard and update OBPAY_API_KEY.`,
+      });
+      return;
+    }
+
+    if (!anyOk) {
+      res.status(502).json({
+        error: 'Could not reach OBPay API to verify your connection. Check OBPay service status and try again.',
+      });
+      return;
+    }
+
     if (candidates.length > 0 && !getEffectiveSubMerchantId()) {
       obPaySubMerchantId = candidates[0];
       saveStore();
     }
 
+    const businessLabel =
+      typeof accountSummary?.business_name === 'string' && accountSummary.business_name.trim()
+        ? ` (${accountSummary.business_name.trim()})`
+        : '';
+
     res.json({
       ...computeAdminSummary(),
+      connected: true,
       candidates,
       accountSummary,
       message:
         candidates.length > 0
-          ? `Detected OBPay ID: ${candidates[0]}${candidates.length > 1 ? ` (+${candidates.length - 1} more)` : ''}.`
-          : 'OBPay did not list a sub_merchant_id via API. Copy it from your sub-account Business Account or switch to a Standard Business API key in OBPay.',
+          ? `OBPay Gateway connected${businessLabel}. Detected ID: ${candidates[0]}${candidates.length > 1 ? ` (+${candidates.length - 1} more)` : ''}.`
+          : `OBPay Gateway connected${businessLabel}. No separate sub_merchant_id required (or paste one manually if using an aggregator key).`,
     });
   });
 

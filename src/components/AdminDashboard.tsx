@@ -93,6 +93,7 @@ export interface InvitedMemberResult {
 
 export interface ObPayAdminConfig {
   gatewayConfigured: boolean;
+  webhookConfigured?: boolean;
   subMerchantId: string;
   source: 'env' | 'admin' | 'none';
 }
@@ -183,6 +184,7 @@ export function AdminDashboard({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [inviteName, setInviteName] = useState('');
   const [invitePhone, setInvitePhone] = useState('');
   const [invitePassword, setInvitePassword] = useState('');
@@ -200,6 +202,17 @@ export function AdminDashboard({
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const adminInviteUrl = `${origin}/?ref=${encodeURIComponent(adminInviteCode)}`;
+  const obpayWebhookUrl = `${origin}/api/payments/webhook`;
+
+  const handleCopyWebhookUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(obpayWebhookUrl);
+    } catch {
+      // Fallback visual confirmation if clipboard permissions are restricted
+    }
+    setCopiedWebhook(true);
+    window.setTimeout(() => setCopiedWebhook(false), 2500);
+  };
 
   const handleCopyInviteLink = async () => {
     try {
@@ -999,7 +1012,7 @@ export function AdminDashboard({
         </div>
       </section>
 
-      {/* OBPay Sub-Merchant Routing Setting */}
+      {/* OBPay Gateway Connection & Sub-Merchant Settings */}
       <section
         aria-label="OBPay Gateway Sub-Merchant Settings"
         className="rounded-3xl border border-sky-200 bg-white p-5 shadow-xs sm:p-6"
@@ -1008,16 +1021,25 @@ export function AdminDashboard({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base font-extrabold text-slate-900">
-                OBPay Sub-Merchant Settings
+                OBPay Payment Gateway Settings
               </h2>
               <span
                 className={`rounded-md px-2 py-0.5 text-[11px] font-extrabold ${
                   obpayConfig?.gatewayConfigured
                     ? 'bg-emerald-100 text-emerald-800'
-                    : 'bg-slate-100 text-slate-700'
+                    : 'bg-amber-100 text-amber-800'
                 }`}
               >
                 {obpayConfig?.gatewayConfigured ? 'OBPay Key Connected' : 'OBPay Key Not Set'}
+              </span>
+              <span
+                className={`rounded-md px-2 py-0.5 text-[11px] font-extrabold ${
+                  obpayConfig?.webhookConfigured
+                    ? 'bg-sky-100 text-sky-800'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {obpayConfig?.webhookConfigured ? 'Webhook Secret Set' : 'Webhook Secret Not Set'}
               </span>
             </div>
             <p className="mt-1 text-xs font-medium text-slate-600">
@@ -1059,7 +1081,7 @@ export function AdminDashboard({
                 {busyKey === 'save-obpay-submerchant' ? 'Saving...' : 'Save Sub-Merchant ID'}
               </button>
             )}
-            {obpayConfig?.gatewayConfigured && obpayConfig?.source !== 'env' && (
+            {obpayConfig?.gatewayConfigured && (
               <button
                 type="button"
                 disabled={busyKey === 'detect-obpay-submerchant'}
@@ -1068,10 +1090,49 @@ export function AdminDashboard({
                 }
                 className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-sky-200 bg-sky-50 px-3.5 text-xs font-extrabold text-sky-800 hover:bg-sky-100 disabled:opacity-60 whitespace-nowrap cursor-pointer"
               >
-                {busyKey === 'detect-obpay-submerchant' ? 'Checking...' : 'Auto-Detect ID'}
+                {busyKey === 'detect-obpay-submerchant' ? 'Testing...' : 'Test & Auto-Detect'}
               </button>
             )}
           </form>
+        </div>
+
+        <div className="mt-4 grid gap-3 border-t border-slate-100 pt-4 sm:grid-cols-2">
+          <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+            <p className="text-[11px] font-extrabold tracking-wide text-slate-500 uppercase">
+              OBPay Webhook Callback URL
+            </p>
+            <div className="mt-1 flex items-center justify-between gap-2">
+              <p className="truncate font-mono text-xs font-bold text-slate-900">{obpayWebhookUrl}</p>
+              <button
+                type="button"
+                onClick={() => void handleCopyWebhookUrl()}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11px] font-extrabold text-sky-700 ring-1 ring-slate-200 hover:bg-sky-50 cursor-pointer"
+              >
+                {copiedWebhook ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" aria-hidden="true" />
+                    Copy URL
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+            <p className="text-[11px] font-extrabold tracking-wide text-slate-500 uppercase">
+              Server Environment Secrets
+            </p>
+            <p className="mt-1 text-xs font-medium text-slate-700">
+              {obpayConfig?.gatewayConfigured
+                ? 'Live OBPay Mobile Money PIN prompts and automated payouts are active. Click Test & Auto-Detect above to verify live API status.'
+                : 'Add OBPAY_API_KEY (and optionally OBPAY_SUB_MERCHANT_ID & OBPAY_WEBHOOK_SECRET) in Server Secrets / Vercel Environment Variables to enable live MoMo prompts.'}
+            </p>
+          </div>
         </div>
       </section>
 
