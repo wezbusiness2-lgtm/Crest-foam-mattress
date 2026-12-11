@@ -8,9 +8,8 @@ import {
   formatUGX,
 } from '../data/crestPlans';
 import {
-  MattressTierIcon,
+  VipMattressShowcase,
   getMattressCardClasses,
-  getMattressTheme,
 } from './MattressArtwork';
 
 interface ExplorePlansTabProps {
@@ -112,7 +111,6 @@ export function ExplorePlansTab({
         <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
           {filtered.map((plan) => {
             const canAfford = balance >= plan.investAmount;
-            const theme = getMattressTheme(plan.id, plan.tierNumber);
             const classes = getMattressCardClasses(plan.id, plan.tierNumber);
             return (
               <article
@@ -120,27 +118,13 @@ export function ExplorePlansTab({
                 className={`flex flex-col justify-between overflow-hidden rounded-3xl border-2 bg-white p-5 shadow-xs transition-colors ${classes.cardBorder}`}
               >
                 <div>
-                  <div className={`flex items-center justify-between gap-3 rounded-2xl p-4 ${classes.stripBg}`}>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className={`font-mono text-base font-extrabold ${classes.levelText}`}>
-                          {plan.level}
-                        </span>
-                        <span className={`rounded-md px-2.5 py-0.5 text-xs font-extrabold ${classes.badgeClasses}`}>
-                          {theme.colorName} · {theme.heightLabel}
-                        </span>
-                      </div>
-                      <h3 className="mt-1.5 text-xl font-extrabold leading-snug text-slate-900">
-                        {plan.mattressLine}
-                      </h3>
-                      <p className="mt-1 text-sm font-bold text-slate-700">{plan.densitySpec}</p>
-                    </div>
-                    <MattressTierIcon
-                      planId={plan.id}
-                      tierNumber={plan.tierNumber}
-                      size="lg"
-                    />
-                  </div>
+                  <VipMattressShowcase
+                    planId={plan.id}
+                    tierNumber={plan.tierNumber}
+                    level={plan.level}
+                    mattressLine={plan.mattressLine}
+                    densitySpec={plan.densitySpec}
+                  />
 
                   {/* Clean Spacious Price & Yield Rows */}
                   <div className="mt-4 divide-y divide-slate-200/80 rounded-2xl bg-slate-50 px-4 py-1.5">

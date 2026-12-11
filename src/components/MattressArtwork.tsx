@@ -265,12 +265,19 @@ const TIER_NUMBER_FALLBACK: Record<number, string> = {
   10: 'vip-10',
 };
 
+export const CREST_MATTRESS_IMAGE_PATH = '/assets/aistudio/IMG-20261211-WA1848_02120c31.jpg';
+
 export interface MattressCardClasses {
   cardBorder: string;
   stripBg: string;
   badgeClasses: string;
   levelText: string;
   buttonBg: string;
+  solidPillBg: string;
+  photoRing: string;
+  photoTintBg: string;
+  photoGlazeBg: string;
+  photoFilter: string;
 }
 
 const VIP_CARD_CLASSES: Record<string, MattressCardClasses> = {
@@ -280,6 +287,11 @@ const VIP_CARD_CLASSES: Record<string, MattressCardClasses> = {
     badgeClasses: 'bg-sky-100 text-sky-800',
     levelText: 'text-sky-700',
     buttonBg: 'bg-sky-600 hover:bg-sky-700',
+    solidPillBg: 'bg-sky-600 text-white',
+    photoRing: 'ring-sky-300',
+    photoTintBg: 'bg-sky-400/55 mix-blend-color',
+    photoGlazeBg: 'bg-gradient-to-tr from-sky-500/35 via-sky-200/10 to-transparent',
+    photoFilter: 'brightness-105 saturate-110',
   },
   'vip-1': {
     cardBorder: 'border-blue-200 hover:border-blue-400',
@@ -287,6 +299,11 @@ const VIP_CARD_CLASSES: Record<string, MattressCardClasses> = {
     badgeClasses: 'bg-blue-100 text-blue-800',
     levelText: 'text-blue-700',
     buttonBg: 'bg-blue-600 hover:bg-blue-700',
+    solidPillBg: 'bg-blue-600 text-white',
+    photoRing: 'ring-blue-400',
+    photoTintBg: 'bg-blue-600/60 mix-blend-color',
+    photoGlazeBg: 'bg-gradient-to-tr from-blue-600/35 via-blue-400/10 to-transparent',
+    photoFilter: 'saturate-125 contrast-105',
   },
   'vip-2': {
     cardBorder: 'border-teal-200 hover:border-teal-400',
@@ -294,6 +311,11 @@ const VIP_CARD_CLASSES: Record<string, MattressCardClasses> = {
     badgeClasses: 'bg-teal-100 text-teal-800',
     levelText: 'text-teal-700',
     buttonBg: 'bg-teal-600 hover:bg-teal-700',
+    solidPillBg: 'bg-teal-600 text-white',
+    photoRing: 'ring-teal-400',
+    photoTintBg: 'bg-teal-500/80 mix-blend-color',
+    photoGlazeBg: 'bg-gradient-to-tr from-teal-600/35 via-teal-300/10 to-transparent',
+    photoFilter: 'saturate-125',
   },
   'vip-3': {
     cardBorder: 'border-emerald-200 hover:border-emerald-400',
@@ -301,6 +323,11 @@ const VIP_CARD_CLASSES: Record<string, MattressCardClasses> = {
     badgeClasses: 'bg-emerald-100 text-emerald-800',
     levelText: 'text-emerald-700',
     buttonBg: 'bg-emerald-600 hover:bg-emerald-700',
+    solidPillBg: 'bg-emerald-600 text-white',
+    photoRing: 'ring-emerald-400',
+    photoTintBg: 'bg-emerald-600/80 mix-blend-color',
+    photoGlazeBg: 'bg-gradient-to-tr from-emerald-600/35 via-emerald-300/10 to-transparent',
+    photoFilter: 'saturate-125',
   },
   'vip-4': {
     cardBorder: 'border-indigo-200 hover:border-indigo-400',
@@ -308,6 +335,11 @@ const VIP_CARD_CLASSES: Record<string, MattressCardClasses> = {
     badgeClasses: 'bg-indigo-100 text-indigo-800',
     levelText: 'text-indigo-700',
     buttonBg: 'bg-indigo-600 hover:bg-indigo-700',
+    solidPillBg: 'bg-indigo-600 text-white',
+    photoRing: 'ring-indigo-400',
+    photoTintBg: 'bg-indigo-600/80 mix-blend-color',
+    photoGlazeBg: 'bg-gradient-to-tr from-indigo-700/35 via-indigo-400/10 to-transparent',
+    photoFilter: 'saturate-125 contrast-105',
   },
   'vip-4-plus': {
     cardBorder: 'border-violet-200 hover:border-violet-400',
@@ -315,6 +347,11 @@ const VIP_CARD_CLASSES: Record<string, MattressCardClasses> = {
     badgeClasses: 'bg-violet-100 text-violet-800',
     levelText: 'text-violet-700',
     buttonBg: 'bg-violet-600 hover:bg-violet-700',
+    solidPillBg: 'bg-violet-600 text-white',
+    photoRing: 'ring-violet-400',
+    photoTintBg: 'bg-violet-600/85 mix-blend-color',
+    photoGlazeBg: 'bg-gradient-to-tr from-violet-700/35 via-purple-400/10 to-transparent',
+    photoFilter: 'saturate-130',
   },
   'vip-5': {
     cardBorder: 'border-amber-200 hover:border-amber-400',
@@ -322,6 +359,11 @@ const VIP_CARD_CLASSES: Record<string, MattressCardClasses> = {
     badgeClasses: 'bg-amber-100 text-amber-900',
     levelText: 'text-amber-700',
     buttonBg: 'bg-amber-600 hover:bg-amber-700',
+    solidPillBg: 'bg-amber-600 text-white',
+    photoRing: 'ring-amber-400',
+    photoTintBg: 'bg-amber-500/85 mix-blend-color',
+    photoGlazeBg: 'bg-gradient-to-tr from-amber-600/35 via-yellow-300/15 to-transparent',
+    photoFilter: 'saturate-135 brightness-105',
   },
   'vip-6': {
     cardBorder: 'border-rose-200 hover:border-rose-400',
@@ -329,6 +371,11 @@ const VIP_CARD_CLASSES: Record<string, MattressCardClasses> = {
     badgeClasses: 'bg-rose-100 text-rose-800',
     levelText: 'text-rose-700',
     buttonBg: 'bg-rose-600 hover:bg-rose-700',
+    solidPillBg: 'bg-rose-600 text-white',
+    photoRing: 'ring-rose-400',
+    photoTintBg: 'bg-rose-600/85 mix-blend-color',
+    photoGlazeBg: 'bg-gradient-to-tr from-rose-700/35 via-rose-400/10 to-transparent',
+    photoFilter: 'saturate-125',
   },
   'vip-7': {
     cardBorder: 'border-orange-200 hover:border-orange-400',
@@ -336,6 +383,11 @@ const VIP_CARD_CLASSES: Record<string, MattressCardClasses> = {
     badgeClasses: 'bg-orange-100 text-orange-800',
     levelText: 'text-orange-700',
     buttonBg: 'bg-orange-600 hover:bg-orange-700',
+    solidPillBg: 'bg-orange-600 text-white',
+    photoRing: 'ring-orange-400',
+    photoTintBg: 'bg-orange-600/85 mix-blend-color',
+    photoGlazeBg: 'bg-gradient-to-tr from-orange-600/35 via-orange-300/10 to-transparent',
+    photoFilter: 'saturate-135',
   },
   'vip-8': {
     cardBorder: 'border-fuchsia-200 hover:border-fuchsia-400',
@@ -343,6 +395,11 @@ const VIP_CARD_CLASSES: Record<string, MattressCardClasses> = {
     badgeClasses: 'bg-fuchsia-100 text-fuchsia-800',
     levelText: 'text-fuchsia-700',
     buttonBg: 'bg-fuchsia-600 hover:bg-fuchsia-700',
+    solidPillBg: 'bg-fuchsia-600 text-white',
+    photoRing: 'ring-fuchsia-400',
+    photoTintBg: 'bg-fuchsia-600/85 mix-blend-color',
+    photoGlazeBg: 'bg-gradient-to-tr from-fuchsia-700/35 via-pink-400/10 to-transparent',
+    photoFilter: 'saturate-130',
   },
   'vip-9': {
     cardBorder: 'border-blue-300 hover:border-amber-400',
@@ -350,6 +407,11 @@ const VIP_CARD_CLASSES: Record<string, MattressCardClasses> = {
     badgeClasses: 'bg-amber-100 text-blue-900',
     levelText: 'text-blue-800',
     buttonBg: 'bg-blue-700 hover:bg-blue-800',
+    solidPillBg: 'bg-blue-800 text-amber-300',
+    photoRing: 'ring-amber-400',
+    photoTintBg: 'bg-blue-700/75 mix-blend-color',
+    photoGlazeBg: 'bg-gradient-to-tr from-blue-900/45 via-amber-400/20 to-transparent',
+    photoFilter: 'contrast-110 saturate-125',
   },
   'vip-10': {
     cardBorder: 'border-amber-300 hover:border-amber-500',
@@ -357,6 +419,11 @@ const VIP_CARD_CLASSES: Record<string, MattressCardClasses> = {
     badgeClasses: 'bg-slate-900 text-amber-300',
     levelText: 'text-slate-900',
     buttonBg: 'bg-slate-900 hover:bg-slate-800',
+    solidPillBg: 'bg-slate-950 text-amber-300 border border-amber-400/60',
+    photoRing: 'ring-amber-400',
+    photoTintBg: 'bg-amber-400/30 mix-blend-color',
+    photoGlazeBg: 'bg-gradient-to-tr from-slate-950/55 via-amber-500/20 to-transparent',
+    photoFilter: 'grayscale contrast-115',
   },
 };
 
@@ -556,171 +623,93 @@ export function MattressTierIcon({
   size = 'md',
 }: MattressTierIconProps) {
   const theme = getMattressTheme(planId, tierNumber);
-  const instanceId = React.useId().replace(/[^a-zA-Z0-9_-]/g, '');
-  const uid = `${(planId || `tier-${tierNumber}`).replace(/[^a-zA-Z0-9_-]/g, '')}-${instanceId}`;
+  const classes = getMattressCardClasses(planId, tierNumber);
 
   const sizeClass =
     size === 'sm'
-      ? 'h-10 w-16'
+      ? 'h-11 w-16 rounded-lg'
       : size === 'lg'
-      ? 'h-20 w-32'
-      : 'h-14 w-24';
-
-  // Vertical elevation scales gently with VIP tier layers (2 to 5)
-  const baseHeight = theme.layers >= 5 ? 11 : theme.layers >= 3 ? 9 : 8;
-  const baseY = 66 - baseHeight;
-  const coreHeight = theme.layers >= 4 ? 13 : 11;
-  const coreY = baseY - coreHeight - 1;
-  const midHeight = theme.layers >= 3 ? 8 : 0;
-  const midY = coreY - (midHeight > 0 ? midHeight + 1 : 0);
-  const topY = midY - 12;
+      ? 'h-24 w-36 rounded-2xl'
+      : 'h-16 w-24 rounded-xl';
 
   return (
-    <svg
-      viewBox="0 0 120 74"
-      className={`${sizeClass} shrink-0`}
+    <div
+      className={`relative shrink-0 overflow-hidden bg-slate-100 ring-2 shadow-xs ${classes.photoRing} ${sizeClass}`}
       role="img"
-      aria-label={`${theme.colorName} ${theme.heightLabel} mattress illustration`}
+      aria-label={`${theme.colorName} ${theme.heightLabel} Crest Foam mattress`}
     >
-      <defs>
-        <linearGradient id={`top-${uid}`} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#FFFFFF" />
-          <stop offset="100%" stopColor={theme.topSurface} />
-        </linearGradient>
-        <linearGradient id={`accent-${uid}`} x1="0%" y1="0%" x2="100%" y2="0%">
-          <stop offset="0%" stopColor={theme.primary} />
-          <stop offset="100%" stopColor={theme.secondary} />
-        </linearGradient>
-      </defs>
-
-      {/* Soft ground shadow */}
-      <ellipse cx="60" cy="68" rx="50" ry="4" fill={theme.primary} opacity="0.14" />
-
-      {/* VIP 8–10 Sovereign Crown Accent */}
-      {theme.hasCrown && (
-        <path
-          d="M 52 10 L 55 4 L 60 8 L 65 4 L 68 10 Z"
-          fill={theme.secondary}
-          stroke={theme.primary}
-          strokeWidth="0.9"
-        />
-      )}
-
-      {/* 3D Isometric Top Quilt Surface */}
-      <polygon
-        points={`14,${topY + 9} 60,${topY} 106,${topY + 9} 60,${topY + 18}`}
-        fill={`url(#top-${uid})`}
-        stroke={theme.primary}
-        strokeWidth="1.2"
+      <img
+        src={CREST_MATTRESS_IMAGE_PATH}
+        alt={`${theme.colorName} ${theme.heightLabel} Crest Foam mattress`}
+        className={`h-full w-full object-cover object-center ${classes.photoFilter}`}
+        loading="lazy"
       />
+      <span aria-hidden="true" className={`pointer-events-none absolute inset-0 ${classes.photoTintBg}`} />
+      <span aria-hidden="true" className={`pointer-events-none absolute inset-0 ${classes.photoGlazeBg}`} />
+    </div>
+  );
+}
 
-      {/* Diamond Quilting Stitches on Top Surface (VIP 2+) */}
-      {theme.hasQuilting && (
-        <g stroke={theme.secondary} strokeWidth="0.7" opacity="0.8">
-          <line x1="36" y1={topY + 5} x2="84" y2={topY + 13} />
-          <line x1="36" y1={topY + 13} x2="84" y2={topY + 5} />
-          <line x1="48" y1={topY + 2.5} x2="72" y2={topY + 15.5} />
-          <line x1="48" y1={topY + 15.5} x2="72" y2={topY + 2.5} />
-        </g>
-      )}
+interface VipMattressShowcaseProps {
+  planId: string;
+  tierNumber: number;
+  level: string;
+  mattressLine: string;
+  densitySpec: string;
+}
 
-      {/* Euro-Top / Pillow-Top Band (VIP 3+) */}
-      {theme.hasPillowTop && (
-        <rect
-          x="12"
-          y={topY + 11}
-          width="96"
-          height="6"
-          rx="2.5"
-          fill={theme.topSurface}
-          stroke={theme.primary}
-          strokeWidth="1"
-        />
-      )}
+export function VipMattressShowcase({
+  planId,
+  tierNumber,
+  level,
+  mattressLine,
+  densitySpec,
+}: VipMattressShowcaseProps) {
+  const theme = getMattressTheme(planId, tierNumber);
+  const classes = getMattressCardClasses(planId, tierNumber);
 
-      {/* Colored Gel / Memory Band (VIP 2+) */}
-      {midHeight > 0 && (
-        <rect
-          x="10"
-          y={midY + 6}
-          width="100"
-          height={midHeight}
-          rx="2.5"
-          fill={`url(#accent-${uid})`}
-        />
-      )}
-
-      {/* Main Orthopedic Foam / Coil Core */}
-      <rect
-        x="10"
-        y={coreY + 5}
-        width="100"
-        height={coreHeight}
-        rx="2.5"
-        fill={theme.coreColor}
-        stroke={theme.primary}
-        strokeWidth="0.9"
-      />
-
-      {/* Pocket Spring Coils (VIP 5+) */}
-      {theme.hasCoils && (
-        <g stroke={theme.primary} strokeWidth="1.2" fill="none" opacity="0.85">
-          {[22, 34, 46, 58, 70, 82, 94].map((cx) => (
-            <path
-              key={cx}
-              d={`M ${cx - 3} ${coreY + 7} C ${cx + 3} ${coreY + 9}, ${cx - 3} ${coreY + 12}, ${cx + 3} ${coreY + 15}`}
-            />
-          ))}
-        </g>
-      )}
-
-      {/* Airflow Ventilation Ports (VIP 1–4+ when no coils, or along base accent) */}
-      {theme.hasVents && !theme.hasCoils && (
-        <g fill={theme.primary} opacity="0.65">
-          {[24, 38, 52, 66, 80, 94].map((cx) => (
-            <circle key={cx} cx={cx} cy={coreY + 11} r="1.7" />
-          ))}
-        </g>
-      )}
-
-      {/* High-Density Structural Base */}
-      <rect
-        x="10"
-        y={baseY + 3}
-        width="100"
-        height={baseHeight}
-        rx="2.5"
-        fill={theme.baseColor}
-      />
-
-      {/* Colored Piping Trim & Side Label */}
-      <line
-        x1="12"
-        y1={baseY + 3}
-        x2="108"
-        y2={baseY + 3}
-        stroke={theme.secondary}
-        strokeWidth="1.6"
-      />
-      <rect
-        x="76"
-        y={baseY + 4}
-        width="28"
-        height="7"
-        rx="1.5"
-        fill={theme.primary}
-      />
-      <text
-        x="90"
-        y={baseY + 9.3}
-        textAnchor="middle"
-        fill="#FFFFFF"
-        fontSize="4.6"
-        fontWeight="700"
-        fontFamily="monospace"
+  return (
+    <div className="space-y-3">
+      <div
+        className={`group relative h-48 w-full overflow-hidden rounded-2xl bg-slate-900 ring-2 shadow-xs sm:h-52 ${classes.photoRing}`}
       >
-        CREST
-      </text>
-    </svg>
+        <img
+          src={CREST_MATTRESS_IMAGE_PATH}
+          alt={`${level} — ${mattressLine} (${theme.colorName})`}
+          className={`h-full w-full object-cover object-center transition-transform duration-500 group-hover:scale-[1.03] ${classes.photoFilter}`}
+          loading="lazy"
+        />
+        <span aria-hidden="true" className={`pointer-events-none absolute inset-0 ${classes.photoTintBg}`} />
+        <span aria-hidden="true" className={`pointer-events-none absolute inset-0 ${classes.photoGlazeBg}`} />
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/15 to-transparent"
+        />
+
+        <div className="absolute inset-x-3 top-3 flex items-center justify-between gap-2">
+          <span
+            className={`rounded-lg px-2.5 py-1 font-mono text-xs font-extrabold shadow-xs ${classes.solidPillBg}`}
+          >
+            {level}
+          </span>
+          <span
+            className={`rounded-lg px-2.5 py-1 text-xs font-extrabold shadow-xs ${classes.badgeClasses}`}
+          >
+            {theme.colorName} · {theme.heightLabel}
+          </span>
+        </div>
+
+        <div className="absolute inset-x-3.5 bottom-3">
+          <h3 className="text-lg font-extrabold leading-snug text-white drop-shadow-xs sm:text-xl">
+            {mattressLine}
+          </h3>
+        </div>
+      </div>
+
+      <div className={`flex items-center justify-between gap-2 rounded-xl px-3.5 py-2 ${classes.stripBg}`}>
+        <span className={`text-xs font-extrabold ${classes.levelText}`}>{theme.colorName} Edition</span>
+        <span className="truncate text-xs font-bold text-slate-700">{densitySpec}</span>
+      </div>
+    </div>
   );
 }
