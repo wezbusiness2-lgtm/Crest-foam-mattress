@@ -108,7 +108,7 @@ export function InvestorAccountModal({
     const trimmedName = nameInput.trim();
     const cleanedPhone = phoneInput.replace(/\s+/g, '');
     if (trimmedName.length < 2) {
-      setRegisterError('Enter your full name to register your Crest Foam account.');
+      setRegisterError('Enter a username to register your Crest Foam account.');
       return;
     }
     if (!/^\+?\d{9,13}$/.test(cleanedPhone)) {
@@ -214,7 +214,7 @@ export function InvestorAccountModal({
 
               <div>
                 <label htmlFor="reg-name" className="block text-xs font-medium text-slate-700">
-                  Full Name
+                  Username
                 </label>
                 <input
                   id="reg-name"
@@ -222,7 +222,7 @@ export function InvestorAccountModal({
                   required
                   value={nameInput}
                   onChange={(e) => setNameInput(e.target.value)}
-                  placeholder="e.g., Sarah Namukasa"
+                  placeholder="e.g., SarahN"
                   className="mt-1.5 w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
                 />
               </div>

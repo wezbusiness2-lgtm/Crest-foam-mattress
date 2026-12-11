@@ -105,7 +105,7 @@ export function AuthScreen({
 
     if (isAdminFirstRun) {
       if (name.trim().length < 2) {
-        setError('Enter your Administrator full name.');
+        setError('Enter your Administrator username.');
         return;
       }
       if (password.trim().length < 6) {
@@ -140,12 +140,7 @@ export function AuthScreen({
     }
 
     if (effectiveMode === 'register' && name.trim().length < 2) {
-      setError('Enter your full name to register your Crest Foam account.');
-      return;
-    }
-
-    if (effectiveMode === 'register' && !referralCode.trim()) {
-      setError('Sponsor Referral Code is required to register.');
+      setError('Enter a username to register your Crest Foam account.');
       return;
     }
 
@@ -553,10 +548,10 @@ export function AuthScreen({
                       onChange={(e) => setName(e.target.value)}
                       placeholder={
                         isAdminFirstRun
-                          ? 'Administrator Full Name'
-                          : 'Full Name (e.g., Sarah Namukasa)'
+                          ? 'Administrator Username'
+                          : 'Username (e.g., SarahN)'
                       }
-                      aria-label="Full name"
+                      aria-label="Username"
                       className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
                     />
                   </div>
@@ -639,8 +634,7 @@ export function AuthScreen({
                         type="text"
                         value={referralCode}
                         onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
-                        required
-                        placeholder="Sponsor Referral Code (Required)"
+                        placeholder="Sponsor Referral Code (Optional)"
                         aria-label="Sponsor referral code"
                         className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
                       />
@@ -648,7 +642,7 @@ export function AuthScreen({
                     <p className="px-1 text-[11px] text-slate-500">
                       {urlRef
                         ? `Invite code ${urlRef} filled automatically. Your own referral code is also generated automatically.`
-                        : 'A valid sponsor referral code is required. Your own personal referral code will be generated automatically.'}
+                        : 'Optional — leave blank if you do not have one. Your own personal referral code will be generated automatically.'}
                     </p>
                   </div>
                 )}

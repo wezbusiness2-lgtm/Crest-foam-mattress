@@ -416,7 +416,7 @@ export function ProfileDrawer({
           <form onSubmit={handleSaveProfile} className="space-y-4 p-6">
             <div>
               <label htmlFor="profile-name" className="block text-xs font-medium text-slate-600">
-                Full Name
+                Username
               </label>
               <input
                 id="profile-name"

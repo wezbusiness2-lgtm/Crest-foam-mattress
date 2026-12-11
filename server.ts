@@ -957,23 +957,17 @@ export async function createApiApp() {
 
     const cleanName = typeof body.name === 'string' ? body.name.trim() : '';
     if (cleanName.length < 2) {
-      res.status(400).json({ error: 'Full name is required to register.' });
+      res.status(400).json({ error: 'Username is required to register.' });
       return;
     }
 
     const refCode = typeof body.referralCode === 'string' ? body.referralCode.trim().toUpperCase() : '';
-    if (!refCode) {
+    const referrer = refCode
+      ? [...accountsById.values()].find((a) => a.inviteCode.toUpperCase() === refCode)
+      : undefined;
+    if (refCode && !referrer) {
       res.status(400).json({
-        error: 'Sponsor Referral Code is required to register. Open a valid invite link or enter your sponsor code.',
-      });
-      return;
-    }
-    const referrer = [...accountsById.values()].find(
-      (a) => a.inviteCode.toUpperCase() === refCode
-    );
-    if (!referrer) {
-      res.status(400).json({
-        error: 'Invalid Sponsor Referral Code. Check your invite link or confirm the code with your sponsor.',
+        error: 'Invalid Sponsor Referral Code. Leave it blank or check the code with your sponsor.',
       });
       return;
     }
@@ -2761,7 +2755,7 @@ export async function createApiApp() {
       const password = typeof body.password === 'string' ? body.password : '';
 
       if (cleanName.length < 2 || cleanName.length > 80) {
-        res.status(400).json({ error: 'Enter a valid member full name (2–80 characters).' });
+        res.status(400).json({ error: 'Enter a valid member username (2–80 characters).' });
         return;
       }
       const cleanedPhone = rawPhone.replace(/\s+/g, '');

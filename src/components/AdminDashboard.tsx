@@ -232,7 +232,7 @@ export function AdminDashboard({
     const cleanName = inviteName.trim();
     const cleanedPhone = invitePhone.replace(/\s+/g, '');
     if (cleanName.length < 2) {
-      setInviteError('Enter the member full name (at least 2 characters).');
+      setInviteError('Enter the member username (at least 2 characters).');
       return;
     }
     if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone)) {
@@ -932,8 +932,8 @@ export function AdminDashboard({
                 type="text"
                 value={inviteName}
                 onChange={(e) => setInviteName(e.target.value)}
-                placeholder="Member Full Name"
-                aria-label="Invited member full name"
+                placeholder="Member Username"
+                aria-label="Invited member username"
                 className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:bg-white focus:outline-none"
               />
               <input
