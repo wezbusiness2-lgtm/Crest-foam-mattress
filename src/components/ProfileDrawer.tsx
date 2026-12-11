@@ -40,7 +40,6 @@ interface ProfileDrawerProps {
   }) => Promise<{ ok: boolean; message: string }>;
   onOpenWalletAction: (mode: 'deposit' | 'withdraw') => void;
   onOpenRateSheet: () => void;
-  onOpenAdminLogin?: () => void;
   onChangePassword: (
     currentPassword: string,
     newPassword: string
@@ -60,7 +59,6 @@ export function ProfileDrawer({
   onBindWithdrawAccount,
   onOpenWalletAction,
   onOpenRateSheet,
-  onOpenAdminLogin,
   onChangePassword,
   onLogout,
 }: ProfileDrawerProps) {
@@ -394,28 +392,6 @@ export function ProfileDrawer({
             </a>
 
             <div className="my-2 border-t border-slate-100" />
-
-            {onOpenAdminLogin && (
-              <button
-                type="button"
-                onClick={() => {
-                  handleClose();
-                  onOpenAdminLogin();
-                }}
-                className="flex min-h-[56px] w-full items-center justify-between gap-3 rounded-2xl px-3 py-2.5 text-left transition-colors hover:bg-slate-100 cursor-pointer"
-              >
-                <div className="flex items-center gap-3.5">
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-sky-400">
-                    <ShieldCheck className="h-5 w-5" aria-hidden="true" />
-                  </span>
-                  <div>
-                    <p className="text-sm font-semibold text-slate-900">Admin Console Login</p>
-                    <p className="text-xs text-slate-500">Sign in as Administrator</p>
-                  </div>
-                </div>
-                <ChevronRight className="h-4 w-4 text-slate-500" aria-hidden="true" />
-              </button>
-            )}
 
             <button
               type="button"

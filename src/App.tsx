@@ -1048,16 +1048,6 @@ export default function App() {
     }
   };
 
-  const handleEnterAdminLogin = () => {
-    window.history.replaceState({}, document.title, '/?admin=1');
-    setIsProfileOpen(false);
-    setTxModal({ open: false, mode: 'deposit' });
-    setIsRateCardOpen(false);
-    setIsAdminRoute(true);
-    setIsAuthenticated(false);
-    void fetchAdminStatus();
-  };
-
   const handleExitAdminLogin = () => {
     window.history.replaceState({}, document.title, '/');
     setIsAdminRoute(false);
@@ -1068,7 +1058,6 @@ export default function App() {
       <AuthScreen
         isAdminLogin={isAdminRoute}
         adminExists={adminExists}
-        onEnterAdminLogin={handleEnterAdminLogin}
         onExitAdminLogin={handleExitAdminLogin}
         onAuthenticate={handleAuthenticate}
         onRegisterAdmin={handleRegisterAdmin}
@@ -1711,7 +1700,6 @@ export default function App() {
         onBindWithdrawAccount={handleBindWithdrawAccount}
         onOpenWalletAction={(mode) => setTxModal({ open: true, mode })}
         onOpenRateSheet={() => setIsRateCardOpen(true)}
-        onOpenAdminLogin={handleEnterAdminLogin}
         onChangePassword={handleChangePassword}
         onLogout={handleLogout}
       />

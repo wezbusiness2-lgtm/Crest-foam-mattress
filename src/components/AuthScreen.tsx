@@ -28,7 +28,6 @@ import {
 interface AuthScreenProps {
   isAdminLogin?: boolean;
   adminExists?: boolean | null;
-  onEnterAdminLogin?: () => void;
   onExitAdminLogin?: () => void;
   onAuthenticate: (payload: {
     mode: 'demo' | 'login' | 'register';
@@ -55,7 +54,6 @@ interface AuthScreenProps {
 export function AuthScreen({
   isAdminLogin = false,
   adminExists = true,
-  onEnterAdminLogin,
   onExitAdminLogin,
   onAuthenticate,
   onRegisterAdmin,
@@ -744,19 +742,6 @@ export function AuthScreen({
                       {effectiveMode === 'login' ? 'Register Now' : 'Login'}
                     </button>
                   </p>
-                  {onEnterAdminLogin && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setError('');
-                        onEnterAdminLogin();
-                      }}
-                      className="inline-flex items-center gap-1.5 pt-1 font-bold text-slate-700 hover:text-sky-700 cursor-pointer"
-                    >
-                      <ShieldCheck className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
-                      {adminExists === false ? 'Register Admin Console' : 'Admin Console Sign In'}
-                    </button>
-                  )}
                 </div>
               )}
             </>
