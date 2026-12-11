@@ -62,13 +62,10 @@ export function AuthScreen({
 }: AuthScreenProps) {
   const urlRef =
     typeof window !== 'undefined' && !isAdminLogin
-      ? (
-          new URLSearchParams(window.location.search).get('ref') ??
-          window.sessionStorage.getItem('crest_pending_ref') ??
-          ''
-        )
+      ? (new URLSearchParams(window.location.search).get('ref') ?? '')
           .trim()
           .toUpperCase()
+          .replace(/\s+/g, '')
       : '';
   const [mode, setMode] = useState<'login' | 'register'>(
     !isAdminLogin && urlRef ? 'register' : 'login'
@@ -144,6 +141,12 @@ export function AuthScreen({
       return;
     }
 
+    const cleanReferralCode = referralCode.trim().toUpperCase().replace(/\s+/g, '');
+    if (effectiveMode === 'register' && !cleanReferralCode) {
+      setError('Enter your Sponsor Referral Code to register.');
+      return;
+    }
+
     setError('');
     setIsSubmitting(true);
     const res = await onAuthenticate({
@@ -151,10 +154,13 @@ export function AuthScreen({
       name: effectiveMode === 'register' ? name.trim() : 'Crest Investor',
       phone: cleanedPhone,
       password,
-      referralCode: effectiveMode === 'register' ? referralCode.trim() : '',
+      referralCode: effectiveMode === 'register' ? cleanReferralCode : '',
     });
     setIsSubmitting(false);
     if (!res.ok) {
+      if (res.error && res.error.toLowerCase().includes('referral')) {
+        window.sessionStorage.removeItem('crest_pending_ref');
+      }
       setError(res.error || 'Authentication failed.');
     }
   };
@@ -632,17 +638,18 @@ export function AuthScreen({
                       />
                       <input
                         type="text"
+                        required
                         value={referralCode}
-                        onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
-                        placeholder="Sponsor Referral Code (Optional)"
+                        onChange={(e) => setReferralCode(e.target.value.toUpperCase().replace(/\s+/g, ''))}
+                        placeholder="Sponsor Referral Code (Required)"
                         aria-label="Sponsor referral code"
                         className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
                       />
                     </div>
                     <p className="px-1 text-[11px] text-slate-500">
                       {urlRef
-                        ? `Invite code ${urlRef} filled automatically. Your own referral code is also generated automatically.`
-                        : 'Optional — leave blank if you do not have one. Your own personal referral code will be generated automatically.'}
+                        ? `Invite code ${urlRef} filled automatically. Your own personal referral code will be generated automatically.`
+                        : 'Required — enter the invite code shared by your sponsor or Admin. Your own personal referral code will be generated automatically.'}
                     </p>
                   </div>
                 )}

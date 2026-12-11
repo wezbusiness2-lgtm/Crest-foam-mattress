@@ -115,8 +115,13 @@ export function InvestorAccountModal({
       setRegisterError('Enter a valid mobile money number (9 to 13 digits).');
       return;
     }
+    const cleanedRef = referralInput.trim().toUpperCase().replace(/\s+/g, '');
+    if (!cleanedRef) {
+      setRegisterError('Enter a Sponsor Referral Code to register.');
+      return;
+    }
     setRegisterError('');
-    onRegister(trimmedName, cleanedPhone, referralInput.trim());
+    onRegister(trimmedName, cleanedPhone, cleanedRef);
     setFeedback({
       kind: 'success',
       text: 'Account created. 5,000 UGX Welcome Bonus has been credited.',
@@ -244,14 +249,15 @@ export function InvestorAccountModal({
 
               <div>
                 <label htmlFor="reg-referral" className="block text-xs font-medium text-slate-700">
-                  Partner Referral Code (Optional · 25-2-1 Network)
+                  Partner Referral Code (Required · 25-2-1 Network)
                 </label>
                 <input
                   id="reg-referral"
                   type="text"
+                  required
                   value={referralInput}
-                  onChange={(e) => setReferralInput(e.target.value)}
-                  placeholder="e.g., CREST-UG-25"
+                  onChange={(e) => setReferralInput(e.target.value.toUpperCase().replace(/\s+/g, ''))}
+                  placeholder="e.g., 7K9QFR2M"
                   className="mt-1.5 w-full rounded-lg border border-slate-300 px-3.5 py-2.5 font-mono text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
                 />
               </div>

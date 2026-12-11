@@ -113,7 +113,7 @@ export default function App() {
   const [boundWithdrawAccount, setBoundWithdrawAccount] = useState<BoundWithdrawAccount | null>(null);
   const [investorName, setInvestorName] = useState('Crest Investor');
   const [investorPhone, setInvestorPhone] = useState('+256 772 000 111');
-  const [inviteCode, setInviteCode] = useState('CREST8492A');
+  const [inviteCode, setInviteCode] = useState('');
   const [balance, setBalance] = useState<number>(FUNDING_CONSTANTS.registrationBonus);
   const [totalInvested, setTotalInvested] = useState<number>(0);
   const [totalEarnings, setTotalEarnings] = useState<number>(0);
@@ -257,7 +257,9 @@ export default function App() {
       const params = new URLSearchParams(window.location.search);
       const refParam = params.get('ref');
       if (refParam && refParam.trim()) {
-        window.sessionStorage.setItem('crest_pending_ref', refParam.trim().toUpperCase());
+        window.sessionStorage.setItem('crest_pending_ref', refParam.trim().toUpperCase().replace(/\s+/g, ''));
+      } else {
+        window.sessionStorage.removeItem('crest_pending_ref');
       }
       const adminRoute = detectAdminRoute();
       if (!cancelled) {
@@ -845,22 +847,6 @@ export default function App() {
     return { ok: true, invitedMember: res.data.invitedMember };
   };
 
-  const handleAdminRegenerateInviteCode = async () => {
-    const res = await apiFetch<{
-      metrics: AdminMetrics;
-      investors: AdminInvestorRecord[];
-      adminInvite?: {
-        inviteCode: string;
-        referrals: ReferralMember[];
-        referralEarnings: number;
-      };
-      message?: string;
-    }>('/api/admin/invite-code/regenerate', {
-      method: 'POST',
-    });
-    applyAdminResponse(res, 'Could not generate a new Admin referral code.');
-  };
-
   const handleAdminGrantBonus = async (investorId: string, amount: number, reason: string) => {
     const res = await apiFetch<{
       metrics: AdminMetrics;
@@ -1165,7 +1151,6 @@ export default function App() {
             onDetectObPayConfig={handleDetectObPayConfig}
             onVerifyTransaction={handleAdminVerifyTransaction}
             onInviteMember={handleAdminInviteMember}
-            onRegenerateInviteCode={handleAdminRegenerateInviteCode}
             onGrantBonus={handleAdminGrantBonus}
             onGrantFreePlan={handleAdminGrantFreePlan}
             onRemovePlan={handleAdminRemovePlan}

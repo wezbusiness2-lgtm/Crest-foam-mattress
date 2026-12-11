@@ -582,21 +582,24 @@ function serializeAccount(account: InvestorAccount) {
 
 function generateSystemInviteCode(): string {
   const existingCodes = new Set(
-    [...accountsById.values()].map((acct) => acct.inviteCode.toUpperCase())
+    [...accountsById.values()].map((acct) => (acct.inviteCode || '').trim().toUpperCase())
   );
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  for (let attempt = 0; attempt < 25; attempt += 1) {
-    const bytes = crypto.randomBytes(6);
-    let suffix = '';
-    for (let i = 0; i < 6; i += 1) {
-      suffix += alphabet[bytes[i] % alphabet.length];
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    const bytes = crypto.randomBytes(8);
+    let candidate = '';
+    for (let i = 0; i < 8; i += 1) {
+      candidate += alphabet[bytes[i] % alphabet.length];
     }
-    const candidate = `CREST${suffix}`;
-    if (!existingCodes.has(candidate)) {
+    if (!candidate.includes('CREST') && !existingCodes.has(candidate)) {
       return candidate;
     }
   }
-  return `CREST${Date.now().toString(36).toUpperCase().slice(-6)}`;
+  let fallback = Date.now().toString(36).toUpperCase().replace(/CREST/g, '7K').slice(-8);
+  while (fallback.length < 8) {
+    fallback = `7${fallback}`;
+  }
+  return fallback;
 }
 
 function hasAdminAccount(): boolean {
@@ -961,13 +964,30 @@ export async function createApiApp() {
       return;
     }
 
-    const refCode = typeof body.referralCode === 'string' ? body.referralCode.trim().toUpperCase() : '';
-    const referrer = refCode
-      ? [...accountsById.values()].find((a) => a.inviteCode.toUpperCase() === refCode)
-      : undefined;
-    if (refCode && !referrer) {
+    const refCode =
+      typeof body.referralCode === 'string'
+        ? body.referralCode.trim().toUpperCase().replace(/\s+/g, '')
+        : '';
+    if (!refCode) {
       res.status(400).json({
-        error: 'Invalid Sponsor Referral Code. Leave it blank or check the code with your sponsor.',
+        error: 'Sponsor Referral Code is required to register.',
+      });
+      return;
+    }
+
+    const referrer = [...accountsById.values()].find(
+      (a) => (a.inviteCode || '').trim().toUpperCase().replace(/\s+/g, '') === refCode
+    );
+    if (!referrer) {
+      if (accountsById.size === 0) {
+        res.status(400).json({
+          error:
+            'No active sponsor accounts found on this server yet. Ask the Admin to register first at /admin and share a new referral code.',
+        });
+        return;
+      }
+      res.status(400).json({
+        error: 'Invalid Sponsor Referral Code. Please check the code with your sponsor and try again.',
       });
       return;
     }
@@ -988,7 +1008,7 @@ export async function createApiApp() {
       referralEarnings: 0,
       checkedInToday: false,
       withdrawFrozen: false,
-      referredByAccountId: referrer?.id,
+      referredByAccountId: referrer.id,
       createdAt: `Today · ${nowLabel()}`,
       registeredAtMs: Date.now(),
       activeInvestments: [],
@@ -997,7 +1017,7 @@ export async function createApiApp() {
         {
           id: `tx-${Date.now()}`,
           type: 'bonus',
-          label: refCode ? `Welcome Bonus (Ref: ${refCode})` : 'Welcome Bonus',
+          label: `Welcome Bonus (Ref: ${refCode})`,
           amount: FUNDING_CONSTANTS.registrationBonus,
           timestamp: `Today · ${nowLabel()}`,
         },
@@ -2371,7 +2391,7 @@ export async function createApiApp() {
       transactions: allTransactions,
       passwordResetRequests: activeResetRequests,
       adminInvite: {
-        inviteCode: adminAccount?.inviteCode ?? 'CRESTADMIN',
+        inviteCode: adminAccount?.inviteCode ?? '',
         referrals: adminAccount?.referrals ?? [],
         referralEarnings: adminAccount?.referralEarnings ?? 0,
       },
@@ -2836,17 +2856,9 @@ export async function createApiApp() {
     '/api/admin/invite-code/regenerate',
     requireAuth,
     requireAdmin,
-    (req: AuthenticatedRequest, res: Response) => {
-      const admin = accountsById.get(req.accountId!);
-      if (!admin || admin.role !== 'admin') {
-        res.status(403).json({ error: 'Administrator access required.' });
-        return;
-      }
-      admin.inviteCode = generateSystemInviteCode();
-      res.json({
-        ...computeAdminSummary(),
-        account: serializeAccount(admin),
-        message: `System generated new Admin referral code: ${admin.inviteCode}`,
+    (_req: AuthenticatedRequest, res: Response) => {
+      res.status(403).json({
+        error: 'Referral codes are system-assigned once at registration and cannot be generated manually.',
       });
     }
   );

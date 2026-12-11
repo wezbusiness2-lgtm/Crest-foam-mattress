@@ -132,7 +132,6 @@ interface AdminDashboardProps {
     phone: string;
     password: string;
   }) => Promise<{ ok: boolean; invitedMember?: InvitedMemberResult; error?: string }>;
-  onRegenerateInviteCode: () => Promise<void>;
   onGrantBonus: (investorId: string, amount: number, reason: string) => Promise<void>;
   onGrantFreePlan: (investorId: string, planId: string) => Promise<void>;
   onRemovePlan: (investorId: string, investmentId: string) => Promise<void>;
@@ -164,7 +163,6 @@ export function AdminDashboard({
   onDetectObPayConfig,
   onVerifyTransaction,
   onInviteMember,
-  onRegenerateInviteCode,
   onGrantBonus,
   onGrantFreePlan,
   onRemovePlan,
@@ -869,21 +867,6 @@ export function AdminDashboard({
                     Copy Invite Link
                   </>
                 )}
-              </button>
-
-              <button
-                type="button"
-                disabled={busyKey === 'regen-admin-code'}
-                onClick={() =>
-                  void runAction('regen-admin-code', () => onRegenerateInviteCode())
-                }
-                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-white/20 disabled:opacity-60 cursor-pointer"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${busyKey === 'regen-admin-code' ? 'animate-spin' : ''}`}
-                  aria-hidden="true"
-                />
-                New System Code
               </button>
             </div>
           </div>
