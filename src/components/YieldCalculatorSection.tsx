@@ -406,7 +406,7 @@ export function YieldCalculatorSection({
                   Mobile Money Withdrawal Estimator
                 </span>
                 <span className="font-mono text-xs text-slate-500 tabular-nums">
-                  Min: 5,000 UGX
+                  Min: 3,000 UGX
                 </span>
               </div>
 
@@ -423,17 +423,17 @@ export function YieldCalculatorSection({
                   inputMode="numeric"
                   value={withdrawInput}
                   onChange={(e) => setWithdrawInput(e.target.value)}
-                  placeholder="Enter amount (min 5,000)"
+                  placeholder="Enter amount (min 3,000)"
                   className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-4 py-3 font-mono text-base font-semibold text-slate-900 tabular-nums focus:border-sky-600 focus:outline-none"
                 />
                 {!isWithdrawValid && (
                   <p className="mt-2 text-xs font-medium text-rose-600">
-                    Minimum withdrawal is 5,000 UGX per transaction.
+                    Minimum withdrawal is 3,000 UGX per transaction.
                   </p>
                 )}
 
                 <div className="mt-4 flex flex-wrap gap-2">
-                  {[5000, 20000, 50000, 150000, 500000].map((preset) => (
+                  {[3000, 20000, 50000, 150000, 500000].map((preset) => (
                     <button
                       key={preset}
                       type="button"
@@ -471,7 +471,7 @@ export function YieldCalculatorSection({
               </div>
 
               <p className="mt-6 border-t border-slate-800 pt-4 text-xs text-slate-400">
-                Available for accounts with a purchased VIP plan · Withdrawals take 5 mins – 2 hrs (min 5,000 UGX).
+                Available for accounts with a purchased VIP plan · Automatic payouts within 9:00 AM – 9:00 PM EAT · Max 2 withdrawals/day (min 3,000 UGX).
               </p>
             </div>
           </div>

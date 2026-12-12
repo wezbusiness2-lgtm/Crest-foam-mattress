@@ -92,7 +92,7 @@ export const CORE_FUNDING_RULES: CoreFundingRule[] = [
   {
     id: 'registration-bonus',
     label: 'Welcome Bonus',
-    value: '5,000 UGX',
+    value: '3,000 UGX',
     detail: 'Credited on registration. Cannot generate referral bonuses or buy mattress plans (plans require deposited money).',
   },
   {
@@ -104,14 +104,20 @@ export const CORE_FUNDING_RULES: CoreFundingRule[] = [
   {
     id: 'minimum-withdrawal',
     label: 'Minimum Withdrawal',
-    value: '5,000 UGX',
-    detail: 'Available for accounts with an active mattress plan; processed within 5 mins – 2 hrs after Admin verification.',
+    value: '3,000 UGX',
+    detail: 'Automatic payout for accounts with an active mattress plan (up to 2 withdrawals per day) during 9:00 AM – 9:00 PM EAT.',
+  },
+  {
+    id: 'daily-withdrawal-limit',
+    label: 'Daily Withdrawal Limit',
+    value: '2 per day',
+    detail: 'Up to 2 withdrawal requests per day (resets at 12:00 AM midnight).',
   },
   {
     id: 'withdrawal-window',
-    label: 'Withdrawal Processing Time',
-    value: '5 mins – 2 hrs',
-    detail: 'Mobile Money payouts to your bound account take 5 mins – 2 hrs once verified by Admin.',
+    label: 'Withdrawal Hours',
+    value: '9:00 AM – 9:00 PM',
+    detail: 'Eligible withdrawals settle automatically to your bound Mobile Money account during 9:00 AM – 9:00 PM EAT.',
   },
   {
     id: 'withdrawal-fee',
@@ -123,7 +129,7 @@ export const CORE_FUNDING_RULES: CoreFundingRule[] = [
     id: 'daily-checkin',
     label: 'Daily Check-in Bonus',
     value: '300 UGX',
-    detail: 'Claimable once every 24 hours from your active investor account dashboard.',
+    detail: 'Claimable once per day (resets at 12:00 AM midnight) from your active investor account dashboard.',
   },
   {
     id: 'daily-income-time',
@@ -320,16 +326,17 @@ export const VIP_PLANS: VipPlan[] = [
 ];
 
 export const FUNDING_CONSTANTS = {
-  registrationBonus: 5000,
+  registrationBonus: 3000,
   minDeposit: 10000,
-  minWithdrawal: 5000,
+  minWithdrawal: 3000,
+  maxDailyWithdrawals: 2,
   withdrawalFeeRate: 0.16,
   dailyCheckinBonus: 300,
   level1CommissionRate: 0.25,
   level2CommissionRate: 0.02,
   level3CommissionRate: 0.01,
-  withdrawStartHour: 0,
-  withdrawEndHour: 24,
+  withdrawStartHour: 9,
+  withdrawEndHour: 21,
 } as const;
 
 export const DAILY_L1_SPRINT_CONFIG = {
@@ -348,8 +355,22 @@ export const OFFICIAL_WHATSAPP_CHANNEL_URL =
 export const OFFICIAL_TELEGRAM_GROUP_URL =
   'https://t.me/+p57sYlzVhpRlMGQ0';
 
-export function isWithinWithdrawalWindow(): boolean {
-  return true;
+export function getKampalaHour(nowMs = Date.now()): number {
+  const formatted = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Africa/Kampala',
+    hour: 'numeric',
+    hourCycle: 'h23',
+  }).format(new Date(nowMs));
+  const parsed = Number.parseInt(formatted, 10);
+  return Number.isFinite(parsed) ? parsed % 24 : new Date(nowMs).getUTCHours();
+}
+
+export function isWithinWithdrawalWindow(nowMs = Date.now()): boolean {
+  const hour = getKampalaHour(nowMs);
+  return (
+    hour >= FUNDING_CONSTANTS.withdrawStartHour &&
+    hour < FUNDING_CONSTANTS.withdrawEndHour
+  );
 }
 
 export function formatUGX(amount: number): string {

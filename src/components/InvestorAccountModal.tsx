@@ -84,7 +84,7 @@ export function InvestorAccountModal({
   const [depositAmount, setDepositAmount] = useState<string>(
     pendingPlan ? String(pendingPlan.investAmount) : '20000'
   );
-  const [withdrawAmount, setWithdrawAmount] = useState<string>('5000');
+  const [withdrawAmount, setWithdrawAmount] = useState<string>('3000');
   const [provider, setProvider] = useState<'MTN MoMo' | 'Airtel Money'>('MTN MoMo');
   const [selectedPlanId, setSelectedPlanId] = useState<string>(
     pendingPlan ? pendingPlan.id : VIP_PLANS[0].id
@@ -124,7 +124,7 @@ export function InvestorAccountModal({
     onRegister(trimmedName, cleanedPhone, cleanedRef);
     setFeedback({
       kind: 'success',
-      text: 'Account created. 5,000 UGX Welcome Bonus has been credited.',
+      text: 'Account created. 3,000 UGX Welcome Bonus has been credited.',
     });
   };
 
@@ -189,7 +189,7 @@ export function InvestorAccountModal({
             <p className="text-xs text-slate-500">
               {isRegistered
                 ? `${investorName} · ${investorPhone}`
-                : 'New accounts receive an instant 5,000 UGX welcome bonus'}
+                : 'New accounts receive an instant 3,000 UGX welcome bonus'}
             </p>
           </div>
           <button
@@ -209,11 +209,11 @@ export function InvestorAccountModal({
                 <div className="flex items-center justify-between">
                   <span className="font-semibold">Welcome Bonus</span>
                   <span className="font-mono font-bold text-sky-700 tabular-nums">
-                    +5,000 UGX
+                    +3,000 UGX
                   </span>
                 </div>
                 <p className="mt-1 text-xs text-sky-800">
-                  Minimum Deposit: 20,000 UGX · Check-in: 300 UGX · Referral Tier: 25-2-1
+                  Minimum Deposit: 10,000 UGX · Check-in: 300 UGX · Referral Tier: 25-2-1
                 </p>
               </div>
 
@@ -275,7 +275,7 @@ export function InvestorAccountModal({
                   type="submit"
                   className="rounded-lg bg-sky-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-sky-700 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  Claim 5,000 UGX & Register
+                  Claim 3,000 UGX & Register
                 </button>
               </div>
             </form>
@@ -548,7 +548,7 @@ export function InvestorAccountModal({
                       htmlFor="wallet-withdraw-amount"
                       className="block text-xs font-medium text-slate-700"
                     >
-                      Withdrawal Amount (Minimum 5,000 UGX · 16% Fee · 5 mins – 2 hrs)
+                      Withdrawal Amount (Minimum 3,000 UGX · 16% Fee · Max 2/day · Auto 9:00 AM – 9:00 PM)
                     </label>
                     <input
                       id="wallet-withdraw-amount"
@@ -577,7 +577,7 @@ export function InvestorAccountModal({
                     type="submit"
                     className="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 cursor-pointer"
                   >
-                    Request Withdrawal
+                    Withdraw Automatically
                   </button>
                 </form>
               )}

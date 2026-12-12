@@ -17,7 +17,7 @@ import {
   UserRound,
   X,
 } from 'lucide-react';
-import { FUNDING_CONSTANTS, formatUGX } from '../data/crestPlans';
+import { FUNDING_CONSTANTS, formatUGX, isWithinWithdrawalWindow } from '../data/crestPlans';
 import { BoundWithdrawAccount } from './InvestorAccountModal';
 
 export type PaymentChannel = 'MTN MoMo' | 'Airtel Money' | 'Card / Bank';
@@ -54,6 +54,8 @@ interface TransactionModalProps {
   boundWithdrawAccount: BoundWithdrawAccount | null;
   hasPurchasedPlan: boolean;
   withdrawFrozen?: boolean;
+  dailyWithdrawalsUsed?: number;
+  dailyWithdrawalsLimit?: number;
   gatewayConfigured: boolean;
   onExplorePlans: () => void;
   onOpenHostedPayment: (link: GeneratedPaymentLink) => void;
@@ -157,6 +159,8 @@ export function TransactionModal({
   boundWithdrawAccount,
   hasPurchasedPlan,
   withdrawFrozen = false,
+  dailyWithdrawalsUsed = 0,
+  dailyWithdrawalsLimit = FUNDING_CONSTANTS.maxDailyWithdrawals,
   gatewayConfigured,
   onExplorePlans,
   onClose,
@@ -168,7 +172,7 @@ export function TransactionModal({
 }: TransactionModalProps) {
   const [activeMode, setActiveMode] = useState<'deposit' | 'withdraw'>(mode);
   const [provider, setProvider] = useState<PaymentChannel>('MTN MoMo');
-  const [amountInput, setAmountInput] = useState(mode === 'deposit' ? '20000' : '5000');
+  const [amountInput, setAmountInput] = useState(mode === 'deposit' ? '20000' : '3000');
   const [payerPhone, setPayerPhone] = useState(defaultPhone);
 
   // Step 1B: Waiting for Mobile Money PIN confirmation before unlocking Step 2
@@ -208,7 +212,7 @@ export function TransactionModal({
   useEffect(() => {
     if (isOpen) {
       setActiveMode(mode);
-      setAmountInput(mode === 'deposit' ? '20000' : '5000');
+      setAmountInput(mode === 'deposit' ? '20000' : '3000');
       setPayerPhone(defaultPhone);
       setPinWaitSession(null);
       setManualPinChecked(false);
@@ -520,6 +524,27 @@ export function TransactionModal({
         });
         return;
       }
+      if (!isWithinWithdrawalWindow()) {
+        setStatus({
+          kind: 'error',
+          text: 'Automatic withdrawals are only available during designated hours (9:00 AM – 9:00 PM EAT).',
+        });
+        return;
+      }
+      if (dailyWithdrawalsUsed >= dailyWithdrawalsLimit) {
+        setStatus({
+          kind: 'error',
+          text: `Daily withdrawal limit reached (${dailyWithdrawalsLimit} withdrawals per day). Resets at 12:00 AM midnight.`,
+        });
+        return;
+      }
+      if (parsedAmount < FUNDING_CONSTANTS.minWithdrawal) {
+        setStatus({
+          kind: 'error',
+          text: `Minimum withdrawal is ${formatUGX(FUNDING_CONSTANTS.minWithdrawal)}.`,
+        });
+        return;
+      }
 
       setIsSubmitting(true);
       const res = await onWithdraw(parsedAmount);
@@ -553,7 +578,7 @@ export function TransactionModal({
         <div className="flex items-center justify-between border-b border-slate-100 pb-4">
           <div>
             <h2 className="text-xl font-extrabold text-slate-900">
-              {activeMode === 'deposit' ? 'Deposit UGX (2 Steps)' : 'Request Withdrawal'}
+              {activeMode === 'deposit' ? 'Deposit UGX (2 Steps)' : 'Withdraw UGX'}
             </h2>
             <p className="font-mono text-sm font-bold text-slate-600 tabular-nums">
               Available Balance: {formatUGX(balance)}
@@ -595,7 +620,7 @@ export function TransactionModal({
             type="button"
             onClick={() => {
               setActiveMode('withdraw');
-              setAmountInput('5000');
+              setAmountInput('3000');
               setPinWaitSession(null);
               setManualPinChecked(false);
               setStep2Session(null);
@@ -895,21 +920,43 @@ export function TransactionModal({
             </button>
           </form>
         ) : submittedRequest ? (
-          <div className="mt-4 space-y-3.5 rounded-2xl border border-amber-300 bg-amber-50/80 p-4">
+          <div
+            className={`mt-4 space-y-3.5 rounded-2xl border p-4 ${
+              submittedRequest.kind === 'withdraw'
+                ? 'border-emerald-300 bg-emerald-50/80'
+                : 'border-amber-300 bg-amber-50/80'
+            }`}
+          >
             <div className="flex items-center justify-between gap-2 text-sm">
-              <span className="inline-flex items-center gap-1.5 font-extrabold text-amber-950">
-                <Clock className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
-                Pending Admin Approval
+              <span
+                className={`inline-flex items-center gap-1.5 font-extrabold ${
+                  submittedRequest.kind === 'withdraw' ? 'text-emerald-950' : 'text-amber-950'
+                }`}
+              >
+                {submittedRequest.kind === 'withdraw' ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+                ) : (
+                  <Clock className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                )}
+                {submittedRequest.kind === 'withdraw'
+                  ? 'Automatic Withdrawal Complete'
+                  : 'Pending Admin Approval'}
               </span>
               <span className="font-mono text-base font-extrabold text-slate-900 tabular-nums">
                 {formatUGX(submittedRequest.amount)}
               </span>
             </div>
 
-            <div className="space-y-1.5 rounded-xl border border-amber-200 bg-white p-3.5 text-sm">
+            <div
+              className={`space-y-1.5 rounded-xl border bg-white p-3.5 text-sm ${
+                submittedRequest.kind === 'withdraw' ? 'border-emerald-200' : 'border-amber-200'
+              }`}
+            >
               <p className="font-extrabold text-slate-900">
-                {submittedRequest.kind === 'deposit' ? 'Deposit Proof Submitted' : 'Withdrawal Submitted'} ·{' '}
-                {submittedRequest.channel}
+                {submittedRequest.kind === 'deposit'
+                  ? 'Deposit Proof Submitted'
+                  : 'Automatic Payout Sent'}{' '}
+                · {submittedRequest.channel}
               </p>
               {submittedRequest.accountName && (
                 <p className="text-xs font-extrabold text-slate-800">
@@ -945,7 +992,7 @@ export function TransactionModal({
               <p className="pt-1 text-xs font-bold text-slate-600">
                 {submittedRequest.kind === 'deposit'
                   ? 'Admin is reviewing your Transaction ID, phone number, and screenshot. Your wallet balance updates once approved.'
-                  : 'Admin is verifying your bound Mobile Money payout. Withdrawals take 5 mins – 2 hrs and turn green (Successful Withdraw) once approved.'}
+                  : 'Your account met all withdrawal rules within designated hours (9:00 AM – 9:00 PM EAT). Payout processed automatically to your bound Mobile Money account.'}
               </p>
             </div>
 
@@ -1120,7 +1167,7 @@ export function TransactionModal({
               <label htmlFor="tx-amount" className="block text-sm font-extrabold text-slate-800">
                 {activeMode === 'deposit'
                   ? '2. Amount (Minimum 10,000 UGX)'
-                  : 'Amount (Min 5,000 UGX · 16% Fee · 5 mins – 2 hrs)'}
+                  : 'Amount (Min 3,000 UGX · 16% Fee · Max 2/day · 9:00 AM – 9:00 PM)'}
               </label>
               <input
                 id="tx-amount"
@@ -1133,7 +1180,7 @@ export function TransactionModal({
               <div className="mt-2.5 flex flex-wrap gap-2">
                 {(activeMode === 'deposit'
                   ? [10000, 20000, 40000, 100000, 150000, 200000, 500000]
-                  : [5000, 20000, 50000, 100000]
+                  : [3000, 10000, 20000, 50000, 100000]
                 ).map((preset) => (
                   <button
                     key={preset}
@@ -1169,9 +1216,33 @@ export function TransactionModal({
                     {hasPurchasedPlan ? 'Active Mattress Verified' : 'Mattress Plan Required'}
                   </span>
                 </div>
+                <div className="flex items-center justify-between text-slate-700">
+                  <span className="font-bold">Daily Withdrawals Used</span>
+                  <span
+                    className={`font-mono font-extrabold tabular-nums ${
+                      dailyWithdrawalsUsed >= dailyWithdrawalsLimit
+                        ? 'text-rose-700'
+                        : 'text-sky-800'
+                    }`}
+                  >
+                    {dailyWithdrawalsUsed} / {dailyWithdrawalsLimit} today
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-slate-700">
+                  <span className="font-bold">Designated Hours (EAT)</span>
+                  <span
+                    className={`font-extrabold ${
+                      isWithinWithdrawalWindow() ? 'text-emerald-700' : 'text-rose-700'
+                    }`}
+                  >
+                    {isWithinWithdrawalWindow()
+                      ? 'Open (9:00 AM – 9:00 PM)'
+                      : 'Closed (9:00 AM – 9:00 PM)'}
+                  </span>
+                </div>
                 <div className="flex justify-between text-slate-700">
-                  <span className="font-bold">Processing Time</span>
-                  <span className="font-extrabold text-sky-800">5 mins – 2 hrs</span>
+                  <span className="font-bold">Payout Mode</span>
+                  <span className="font-extrabold text-emerald-700">Automatic (Instant)</span>
                 </div>
                 <div className="flex justify-between text-slate-700">
                   <span className="font-bold">Withdrawal Fee (16%)</span>
@@ -1186,6 +1257,16 @@ export function TransactionModal({
                 {withdrawFrozen && (
                   <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800">
                     Withdrawals are frozen on this account. Contact Crest Foam administration.
+                  </p>
+                )}
+                {!isWithinWithdrawalWindow() && !withdrawFrozen && (
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">
+                    Outside designated hours. Automatic withdrawals run daily from 9:00 AM – 9:00 PM EAT.
+                  </p>
+                )}
+                {dailyWithdrawalsUsed >= dailyWithdrawalsLimit && !withdrawFrozen && (
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">
+                    Daily limit reached ({dailyWithdrawalsLimit} withdrawals per day). Resets at 12:00 AM midnight.
                   </p>
                 )}
                 {!hasPurchasedPlan && (
@@ -1220,19 +1301,30 @@ export function TransactionModal({
             <button
               type="submit"
               disabled={
-                isSubmitting || (activeMode === 'withdraw' && (withdrawFrozen || !hasPurchasedPlan))
+                isSubmitting ||
+                (activeMode === 'withdraw' &&
+                  (withdrawFrozen ||
+                    !hasPurchasedPlan ||
+                    !isWithinWithdrawalWindow() ||
+                    dailyWithdrawalsUsed >= dailyWithdrawalsLimit))
               }
               className="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 text-base font-extrabold text-white shadow-sm hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
             >
               {isSubmitting
-                ? 'Sending MoMo PIN Prompt...'
+                ? activeMode === 'deposit'
+                  ? 'Sending MoMo PIN Prompt...'
+                  : 'Processing Automatic Payout...'
                 : activeMode === 'deposit'
                 ? 'Send MoMo PIN Prompt'
                 : withdrawFrozen
                 ? 'Withdrawals Frozen'
                 : !hasPurchasedPlan
                 ? 'Buy a Mattress Plan to Withdraw'
-                : `Submit ${boundWithdrawAccount?.provider ?? 'Withdraw'} for Verification`}
+                : !isWithinWithdrawalWindow()
+                ? 'Withdrawals Open 9:00 AM – 9:00 PM EAT'
+                : dailyWithdrawalsUsed >= dailyWithdrawalsLimit
+                ? `Daily Limit Reached (${dailyWithdrawalsLimit}/${dailyWithdrawalsLimit})`
+                : `Withdraw Automatically to ${boundWithdrawAccount?.provider ?? 'MoMo'}`}
             </button>
           </form>
         )}

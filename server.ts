@@ -10,6 +10,7 @@ import {
   TEAM_REWARD_MILESTONES,
   VIP_PLANS,
   formatUGX,
+  isWithinWithdrawalWindow,
 } from './src/data/crestPlans.ts';
 import type { TeamRewardMilestone, VipPlan } from './src/data/crestPlans.ts';
 
@@ -40,6 +41,7 @@ interface ServerTransaction {
   submittedTxId?: string;
   submittedPhone?: string;
   submittedScreenshot?: string;
+  withdrawDateKey?: string;
 }
 
 interface ServerReferral {
@@ -73,6 +75,9 @@ interface InvestorAccount {
   totalEarnings: number;
   referralEarnings: number;
   checkedInToday: boolean;
+  lastCheckinDateKey?: string;
+  withdrawDateKey?: string;
+  withdrawCountToday?: number;
   withdrawFrozen: boolean;
   boundWithdrawAccount?: BoundWithdrawAccount | null;
   referredByAccountId?: string;
@@ -541,7 +546,44 @@ function recordActiveL1SprintForSponsor(
   return false;
 }
 
+function getKampalaDateKey(nowMs = Date.now()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Kampala',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(nowMs));
+}
+
+function syncDailyAccountResets(account: InvestorAccount, nowMs = Date.now()): boolean {
+  const todayKey = getKampalaDateKey(nowMs);
+  let changed = false;
+
+  if (account.lastCheckinDateKey) {
+    const isCheckedInForToday = account.lastCheckinDateKey === todayKey;
+    if (account.checkedInToday !== isCheckedInForToday) {
+      account.checkedInToday = isCheckedInForToday;
+      changed = true;
+    }
+  } else if (account.checkedInToday) {
+    account.lastCheckinDateKey = todayKey;
+    changed = true;
+  }
+
+  if (account.withdrawDateKey !== todayKey) {
+    account.withdrawDateKey = todayKey;
+    account.withdrawCountToday = 0;
+    changed = true;
+  } else if (typeof account.withdrawCountToday !== 'number' || !Number.isFinite(account.withdrawCountToday)) {
+    account.withdrawCountToday = 0;
+    changed = true;
+  }
+
+  return changed;
+}
+
 function serializeAccount(account: InvestorAccount) {
+  syncDailyAccountResets(account);
   syncL1SprintWindow(account);
   const activeL1Count = Math.min(
     DAILY_L1_SPRINT_CONFIG.targetActiveL1,
@@ -560,6 +602,8 @@ function serializeAccount(account: InvestorAccount) {
     totalEarnings: account.totalEarnings,
     referralEarnings: account.referralEarnings,
     checkedInToday: account.checkedInToday,
+    dailyWithdrawalsUsed: account.withdrawCountToday ?? 0,
+    dailyWithdrawalsLimit: FUNDING_CONSTANTS.maxDailyWithdrawals,
     withdrawFrozen: account.withdrawFrozen,
     boundWithdrawAccount: account.boundWithdrawAccount ?? null,
     activeInvestments: account.activeInvestments,
@@ -1285,11 +1329,13 @@ export async function createApiApp() {
       res.status(404).json({ error: 'Account not found.' });
       return;
     }
+    syncDailyAccountResets(account);
     if (account.checkedInToday) {
-      res.status(400).json({ error: 'Daily check-in already claimed today.' });
+      res.status(400).json({ error: 'Daily check-in already claimed today. Resets at 12:00 AM midnight.' });
       return;
     }
     account.checkedInToday = true;
+    account.lastCheckinDateKey = getKampalaDateKey();
     account.balance += FUNDING_CONSTANTS.dailyCheckinBonus;
     account.totalEarnings += FUNDING_CONSTANTS.dailyCheckinBonus;
     account.transactions.unshift({
@@ -2132,6 +2178,95 @@ export async function createApiApp() {
   });
 
   // Withdrawal Request — Queued for Admin Verification (OBPay payout executes on Admin approval)
+  async function dispatchObPayPayout(params: {
+    req: Request;
+    apiKey: string;
+    payoutPhone: string;
+    fallbackName: string;
+    netAmount: number;
+  }): Promise<
+    | { ok: true; txRef: string }
+    | { ok: false; error: string }
+  > {
+    const { req, apiKey, payoutPhone, fallbackName, netAmount } = params;
+    try {
+      const redirectBase = getSafeRedirectBase(req);
+      let registeredName = fallbackName || 'Crest Investor';
+      try {
+        const verifyNameRes = await fetch(`${OBPAY_BASE_URL}/verify-name`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ phone_number: payoutPhone }),
+          signal: AbortSignal.timeout(15000),
+        });
+        if (verifyNameRes.ok) {
+          const nameJson = (await verifyNameRes.json()) as {
+            data?: { name_found?: boolean; customer_name?: string };
+          };
+          if (nameJson.data?.name_found && nameJson.data.customer_name) {
+            registeredName = nameJson.data.customer_name;
+          }
+        }
+      } catch {
+        // Fallback to bound account name or investor name
+      }
+
+      const payoutRef = `OBP-PAY-${Date.now().toString(36).toUpperCase()}`;
+      const activeSubMerchantId = getEffectiveSubMerchantId();
+      const payoutBody: Record<string, unknown> = {
+        amount: netAmount,
+        currency: 'UGX',
+        phone_number: payoutPhone,
+        customer_name: registeredName,
+        reference: payoutRef,
+        callback_url: `${redirectBase}/api/payments/webhook`,
+        description: 'Crest Foam Automatic Yield Payout',
+      };
+      if (activeSubMerchantId) {
+        payoutBody.sub_merchant_id = activeSubMerchantId;
+      }
+      const payoutRes = await fetch(`${OBPAY_BASE_URL}/payouts`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payoutBody),
+        signal: AbortSignal.timeout(15000),
+      });
+      const payoutText = await payoutRes.text();
+      let payoutData: {
+        success?: boolean;
+        status?: string;
+        message?: string;
+        error?: string;
+        data?: { reference?: string };
+      } = {};
+      try {
+        payoutData = JSON.parse(payoutText);
+      } catch {
+        return { ok: false, error: 'Unexpected response from OBPay payout gateway.' };
+      }
+      const okStatus = (payoutData.status || '').toLowerCase();
+      if (
+        !payoutRes.ok ||
+        payoutData.success === false ||
+        (okStatus && okStatus !== 'success' && okStatus !== 'pending' && okStatus !== 'successful')
+      ) {
+        return {
+          ok: false,
+          error: payoutData.error || payoutData.message || 'OBPay payout transfer failed.',
+        };
+      }
+      return { ok: true, txRef: payoutData.data?.reference || payoutRef };
+    } catch {
+      return { ok: false, error: 'Unable to reach OBPay payout gateway.' };
+    }
+  }
+
   app.post('/api/payments/payout', requireAuth, requireInvestor, async (req: AuthenticatedRequest, res: Response) => {
     const account = accountsById.get(req.accountId!);
     if (!account) {
@@ -2149,6 +2284,23 @@ export async function createApiApp() {
     if (account.activeInvestments.length === 0) {
       res.status(403).json({
         error: 'Withdrawals are only available for accounts with an active mattress plan.',
+      });
+      return;
+    }
+
+    if (!isWithinWithdrawalWindow()) {
+      res.status(400).json({
+        error: 'Automatic withdrawals are only available during designated hours (9:00 AM – 9:00 PM EAT).',
+      });
+      return;
+    }
+
+    syncDailyAccountResets(account);
+    const todayKey = getKampalaDateKey();
+    const usedToday = account.withdrawCountToday ?? 0;
+    if (usedToday >= FUNDING_CONSTANTS.maxDailyWithdrawals) {
+      res.status(400).json({
+        error: `Daily withdrawal limit reached (maximum ${FUNDING_CONSTANTS.maxDailyWithdrawals} withdrawals per day). Resets at 12:00 AM midnight.`,
       });
       return;
     }
@@ -2177,31 +2329,58 @@ export async function createApiApp() {
     }
 
     const provider = bound.provider;
-    const payoutPhone = bound.phone;
+    const rawPayoutPhone = bound.phone;
+    const payoutPhone = normalizeUgandaMsisdn(rawPayoutPhone) || rawPayoutPhone;
     const netAmount = Math.floor(amount * (1 - FUNDING_CONSTANTS.withdrawalFeeRate));
+    const apiKey = process.env.OBPAY_API_KEY?.trim();
 
-    // Reserve balance immediately to prevent duplicate withdrawals while Admin verifies
+    let payoutTxRef = `AUTO-PAY-${Date.now().toString(36).toUpperCase()}`;
+    let gatewayConfirmed = false;
+    if (apiKey) {
+      const dispatchResult = await dispatchObPayPayout({
+        req,
+        apiKey,
+        payoutPhone,
+        fallbackName: bound.accountName || account.name || 'Crest Investor',
+        netAmount,
+      });
+      if (!dispatchResult.ok) {
+        res.status(502).json({ error: dispatchResult.error });
+        return;
+      }
+      payoutTxRef = dispatchResult.txRef;
+      gatewayConfirmed = true;
+    }
+
+    const settledTime = `Today · ${nowLabel()}`;
     account.balance -= amount;
     account.depositBalance = Math.min(account.depositBalance, account.balance);
+    account.withdrawDateKey = todayKey;
+    account.withdrawCountToday = usedToday + 1;
     account.transactions.unshift({
       id: `tx-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       type: 'withdraw',
       label: `Withdraw to ${provider} (${bound.accountName} · ${payoutPhone} · Net ${formatUGX(netAmount)})`,
       amount: -amount,
-      timestamp: `Today · ${nowLabel()}`,
+      timestamp: settledTime,
       channel: provider,
-      status: 'Pending Admin Verification',
-      verificationState: 'pending',
+      status: 'Successful Withdraw',
+      verificationState: 'verified',
+      verifiedAt: settledTime,
+      txRef: payoutTxRef,
+      gatewayConfirmed,
       netAmount,
       payoutPhone,
       submittedPhone: payoutPhone,
+      withdrawDateKey: todayKey,
     });
 
     res.json({
       account: serializeAccount(account),
       netAmount,
-      pendingVerification: true,
-      message: `Withdrawal request for ${formatUGX(amount)} to bound ${provider} (${payoutPhone}) submitted for Admin verification. Payout takes 5 mins – 2 hrs.`,
+      automatic: true,
+      pendingVerification: false,
+      message: `Automatic withdrawal (${account.withdrawCountToday}/${FUNDING_CONSTANTS.maxDailyWithdrawals} today) of ${formatUGX(amount)} (Net ${formatUGX(netAmount)}) processed to your bound ${provider} (${payoutPhone}).`,
     });
   });
 
@@ -2602,88 +2781,22 @@ export async function createApiApp() {
               : Math.floor(Math.abs(targetTx.amount) * (1 - FUNDING_CONSTANTS.withdrawalFeeRate));
 
           if (apiKey) {
-            try {
-              const redirectBase = getSafeRedirectBase(req);
-              let registeredName =
+            const dispatchResult = await dispatchObPayPayout({
+              req,
+              apiKey,
+              payoutPhone,
+              fallbackName:
                 targetAccount.boundWithdrawAccount?.accountName ||
                 targetAccount.name ||
-                'Crest Investor';
-              try {
-                const verifyNameRes = await fetch(`${OBPAY_BASE_URL}/verify-name`, {
-                  method: 'POST',
-                  headers: {
-                    Authorization: `Bearer ${apiKey}`,
-                    'Content-Type': 'application/json',
-                  },
-                  body: JSON.stringify({ phone_number: payoutPhone }),
-                  signal: AbortSignal.timeout(15000),
-                });
-                if (verifyNameRes.ok) {
-                  const nameJson = (await verifyNameRes.json()) as {
-                    data?: { name_found?: boolean; customer_name?: string };
-                  };
-                  if (nameJson.data?.name_found && nameJson.data.customer_name) {
-                    registeredName = nameJson.data.customer_name;
-                  }
-                }
-              } catch {
-                // Fallback to bound account name or investor name
-              }
-
-              const payoutRef = `OBP-PAY-${Date.now().toString(36).toUpperCase()}`;
-              const activeSubMerchantId = getEffectiveSubMerchantId();
-              const payoutBody: Record<string, unknown> = {
-                amount: netAmount,
-                currency: 'UGX',
-                phone_number: payoutPhone,
-                customer_name: registeredName,
-                reference: payoutRef,
-                callback_url: `${redirectBase}/api/payments/webhook`,
-                description: 'Crest Foam Verified Yield Payout',
-              };
-              if (activeSubMerchantId) {
-                payoutBody.sub_merchant_id = activeSubMerchantId;
-              }
-              const payoutRes = await fetch(`${OBPAY_BASE_URL}/payouts`, {
-                method: 'POST',
-                headers: {
-                  Authorization: `Bearer ${apiKey}`,
-                  'Content-Type': 'application/json',
-                },
-                body: JSON.stringify(payoutBody),
-                signal: AbortSignal.timeout(15000),
-              });
-              const payoutText = await payoutRes.text();
-              let payoutData: {
-                success?: boolean;
-                status?: string;
-                message?: string;
-                error?: string;
-                data?: { reference?: string };
-              } = {};
-              try {
-                payoutData = JSON.parse(payoutText);
-              } catch {
-                res.status(502).json({ error: 'Unexpected response from OBPay payout gateway.' });
-                return;
-              }
-              const okStatus = (payoutData.status || '').toLowerCase();
-              if (
-                !payoutRes.ok ||
-                payoutData.success === false ||
-                (okStatus && okStatus !== 'success' && okStatus !== 'pending' && okStatus !== 'successful')
-              ) {
-                res.status(502).json({
-                  error: payoutData.error || payoutData.message || 'OBPay payout transfer failed.',
-                });
-                return;
-              }
-              targetTx.txRef = payoutData.data?.reference || payoutRef;
-              targetTx.gatewayConfirmed = true;
-            } catch {
-              res.status(502).json({ error: 'Unable to reach OBPay payout gateway.' });
+                'Crest Investor',
+              netAmount,
+            });
+            if (!dispatchResult.ok) {
+              res.status(502).json({ error: dispatchResult.error });
               return;
             }
+            targetTx.txRef = dispatchResult.txRef;
+            targetTx.gatewayConfirmed = true;
           }
 
           targetTx.verificationState = 'verified';
@@ -2724,6 +2837,13 @@ export async function createApiApp() {
       // Handle Rejection safely
       if (targetTx.type === 'withdraw') {
         targetAccount.balance += Math.abs(targetTx.amount);
+        syncDailyAccountResets(targetAccount);
+        if (
+          targetTx.withdrawDateKey === getKampalaDateKey() &&
+          (targetAccount.withdrawCountToday ?? 0) > 0
+        ) {
+          targetAccount.withdrawCountToday = (targetAccount.withdrawCountToday ?? 1) - 1;
+        }
         targetTx.status = reason ? `Rejected & Refunded: ${reason}` : 'Rejected by Admin (Refunded)';
       } else if (targetTx.type === 'deposit') {
         if (targetTx.txRef) {
@@ -2733,6 +2853,7 @@ export async function createApiApp() {
         targetTx.status = reason ? `Rejected: ${reason}` : 'Rejected by Admin';
       } else if (targetTx.type === 'checkin') {
         targetAccount.checkedInToday = false;
+        targetAccount.lastCheckinDateKey = undefined;
         targetTx.status = reason ? `Rejected: ${reason}` : 'Rejected by Admin';
       } else if (targetTx.type === 'yield' && targetTx.investmentId) {
         const inv = targetAccount.activeInvestments.find((i) => i.id === targetTx.investmentId);

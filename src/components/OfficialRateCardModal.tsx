@@ -74,7 +74,7 @@ export function OfficialRateCardModal({ isOpen, onClose }: OfficialRateCardModal
                   Core Funding Rules
                 </h4>
                 <ul className="mt-3 space-y-2.5 text-sm">
-                  {CORE_FUNDING_RULES.slice(0, 5).map((rule) => (
+                  {CORE_FUNDING_RULES.slice(0, 6).map((rule) => (
                     <li key={rule.id} className="flex items-baseline justify-between gap-2">
                       <span className="font-bold text-slate-700">{rule.label}</span>
                       <span className="font-mono font-extrabold text-sky-700 tabular-nums">

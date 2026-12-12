@@ -36,6 +36,8 @@ import {
   getMattressTheme,
 } from './components/MattressArtwork';
 import { AuthScreen } from './components/AuthScreen';
+import { CrestBrandMark } from './components/CrestBrandMark';
+import { LaunchSplashScreen } from './components/LaunchSplashScreen';
 import { ProfileDrawer } from './components/ProfileDrawer';
 import {
   TransactionModal,
@@ -76,6 +78,8 @@ interface ServerAccountPayload {
   totalEarnings: number;
   referralEarnings: number;
   checkedInToday: boolean;
+  dailyWithdrawalsUsed?: number;
+  dailyWithdrawalsLimit?: number;
   withdrawFrozen?: boolean;
   boundWithdrawAccount?: BoundWithdrawAccount | null;
   activeInvestments: ActiveInvestment[];
@@ -103,6 +107,10 @@ export default function App() {
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => detectAdminRoute());
   const [adminExists, setAdminExists] = useState<boolean | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [showLaunchSplash, setShowLaunchSplash] = useState<boolean>(true);
+  const [splashFading, setSplashFading] = useState<boolean>(false);
+  const [bootstrapDone, setBootstrapDone] = useState<boolean>(false);
+  const [minSplashDone, setMinSplashDone] = useState<boolean>(false);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [gatewayConfigured, setGatewayConfigured] = useState(false);
   const [activeTab, setActiveTab] = useState<AppTab>('home');
@@ -119,6 +127,10 @@ export default function App() {
   const [totalEarnings, setTotalEarnings] = useState<number>(0);
   const [referralEarnings, setReferralEarnings] = useState<number>(0);
   const [checkedInToday, setCheckedInToday] = useState<boolean>(false);
+  const [dailyWithdrawalsUsed, setDailyWithdrawalsUsed] = useState<number>(0);
+  const [dailyWithdrawalsLimit, setDailyWithdrawalsLimit] = useState<number>(
+    FUNDING_CONSTANTS.maxDailyWithdrawals
+  );
   const [activeInvestments, setActiveInvestments] = useState<ActiveInvestment[]>([]);
   const [referrals, setReferrals] = useState<ReferralMember[]>([]);
   const [teamInvestmentTotal, setTeamInvestmentTotal] = useState<number>(0);
@@ -206,6 +218,10 @@ export default function App() {
     setTotalEarnings(account.totalEarnings);
     setReferralEarnings(account.referralEarnings);
     setCheckedInToday(account.checkedInToday);
+    setDailyWithdrawalsUsed(account.dailyWithdrawalsUsed ?? 0);
+    setDailyWithdrawalsLimit(
+      account.dailyWithdrawalsLimit ?? FUNDING_CONSTANTS.maxDailyWithdrawals
+    );
     setActiveInvestments(account.activeInvestments);
     setReferrals(account.referrals);
     setTransactions(account.transactions);
@@ -355,12 +371,38 @@ export default function App() {
       }
     }
 
-    bootstrapSession();
+    const wrappedBootstrap = async () => {
+      try {
+        await bootstrapSession();
+      } finally {
+        if (!cancelled) {
+          setBootstrapDone(true);
+        }
+      }
+    };
+
+    const timerId = window.setTimeout(() => {
+      if (!cancelled) {
+        setMinSplashDone(true);
+      }
+    }, 1800);
+
+    void wrappedBootstrap();
     return () => {
       cancelled = true;
+      window.clearTimeout(timerId);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!showLaunchSplash || !bootstrapDone || !minSplashDone) return;
+    setSplashFading(true);
+    const fadeTimer = window.setTimeout(() => {
+      setShowLaunchSplash(false);
+    }, 300);
+    return () => window.clearTimeout(fadeTimer);
+  }, [showLaunchSplash, bootstrapDone, minSplashDone]);
 
   // Refresh active session (and Admin console member/transaction data) automatically
   useEffect(() => {
@@ -501,7 +543,7 @@ export default function App() {
       showToast(
         'success',
         mode === 'register'
-          ? 'Welcome! 5,000 UGX welcome bonus credited.'
+          ? `Welcome! ${formatUGX(FUNDING_CONSTANTS.registrationBonus)} welcome bonus credited.`
           : 'Signed in to your Crest Foam account.'
       );
     }
@@ -1039,6 +1081,18 @@ export default function App() {
     setIsAdminRoute(false);
   };
 
+  const handleSkipSplash = () => {
+    if (!bootstrapDone) return;
+    setSplashFading(true);
+    window.setTimeout(() => {
+      setShowLaunchSplash(false);
+    }, 220);
+  };
+
+  if (showLaunchSplash) {
+    return <LaunchSplashScreen fading={splashFading} onSkip={handleSkipSplash} />;
+  }
+
   if (!isAuthenticated) {
     return (
       <AuthScreen
@@ -1099,11 +1153,7 @@ export default function App() {
         <header className="sticky top-0 z-40 border-b border-sky-100 bg-white/90 backdrop-blur-md">
           <div className="mx-auto flex h-14 max-w-[1160px] items-center justify-between gap-4 px-4 sm:px-6">
             <div className="flex items-center gap-2 whitespace-nowrap">
-              <svg viewBox="0 0 32 32" className="h-7 w-7" aria-hidden="true">
-                <rect x="2" y="7" width="28" height="5" rx="2.5" fill="#0284C7" />
-                <rect x="2" y="14" width="28" height="5" rx="2.5" fill="#38BDF8" />
-                <rect x="2" y="21" width="28" height="5" rx="2.5" fill="#0F172A" />
-              </svg>
+              <CrestBrandMark size="sm" />
               <span className="font-display text-lg font-extrabold tracking-tight text-slate-900">
                 CREST FOAM ADMIN
               </span>
@@ -1174,11 +1224,7 @@ export default function App() {
             onClick={() => setActiveTab('home')}
             className="flex items-center gap-2 text-left whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <svg viewBox="0 0 32 32" className="h-7 w-7" aria-hidden="true">
-              <rect x="2" y="7" width="28" height="5" rx="2.5" fill="#0284C7" />
-              <rect x="2" y="14" width="28" height="5" rx="2.5" fill="#38BDF8" />
-              <rect x="2" y="21" width="28" height="5" rx="2.5" fill="#0F172A" />
-            </svg>
+            <CrestBrandMark size="sm" />
             <span className="font-display text-lg font-extrabold tracking-tight text-slate-900">
               CREST FOAM
             </span>
@@ -1529,8 +1575,8 @@ export default function App() {
                   Crafted for Deep Sleep & Daily Yield
                 </h2>
                 <p className="mt-2 text-xs leading-relaxed text-slate-300">
-                  Starter 10K to VIP 10 tranches from 10,000 UGX · Midnight Daily Income · 5 mins–2 hrs
-                  Withdrawals · 25-2-1 Referrals.
+                  Starter 10K to VIP 10 tranches from 10,000 UGX · Midnight Daily Income · Auto
+                  Withdraw 9AM–9PM · 25-2-1 Referrals.
                 </p>
                 <div className="mt-4 flex flex-wrap gap-2.5">
                   <button
@@ -1698,6 +1744,8 @@ export default function App() {
         boundWithdrawAccount={boundWithdrawAccount}
         hasPurchasedPlan={activeInvestments.length > 0}
         withdrawFrozen={withdrawFrozen}
+        dailyWithdrawalsUsed={dailyWithdrawalsUsed}
+        dailyWithdrawalsLimit={dailyWithdrawalsLimit}
         gatewayConfigured={gatewayConfigured}
         onExplorePlans={() => {
           setTxModal((prev) => ({ ...prev, open: false }));

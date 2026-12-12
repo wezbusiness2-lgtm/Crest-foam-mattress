@@ -220,7 +220,7 @@ export function TransactionHistoryTable({
           <div>
             <h2 className="text-lg font-extrabold text-slate-900">Transactions History</h2>
             <p className="text-xs font-bold text-slate-600">
-              Daily check-ins, daily returns, and referral bonuses after purchase credit automatically. Deposits and withdrawals are processed after Admin approval.
+              Daily check-ins, daily returns, referral bonuses after purchase, and eligible withdrawals (9:00 AM – 9:00 PM EAT) process automatically. Deposits require Admin approval.
             </p>
           </div>
         </div>

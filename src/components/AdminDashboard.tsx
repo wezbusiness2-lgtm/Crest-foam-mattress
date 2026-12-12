@@ -512,7 +512,7 @@ export function AdminDashboard({
                 </span>
               </div>
               <p className="text-xs font-bold text-slate-600">
-                Approve or reject investor Deposits (Mobile Money number &amp; Ref) and Withdrawals. Check-ins, daily returns, and referral commissions after purchase settle automatically.
+                Approve or reject investor Deposits (Mobile Money number &amp; Ref). Eligible withdrawals within 9:00 AM – 9:00 PM EAT, check-ins, daily returns, and referral commissions after purchase settle automatically.
               </p>
             </div>
           </div>
@@ -563,7 +563,7 @@ export function AdminDashboard({
                   : 'No transactions in this filter.'}
               </p>
               <p className="mt-1 text-xs font-bold text-slate-600">
-                Submitted investor deposits and withdrawals appear here for Admin verification.
+                Submitted investor deposits and any pending transactions appear here for Admin verification.
               </p>
             </div>
           ) : (
@@ -906,7 +906,7 @@ export function AdminDashboard({
               </span>
             </div>
             <p className="mt-1 text-xs text-slate-500">
-              Onboard a new investor directly under Admin ({adminInviteCode}) with a 5,000 UGX
+              Onboard a new investor directly under Admin ({adminInviteCode}) with a 3,000 UGX
               welcome bonus, or share the invite link so they can self-register.
             </p>
 

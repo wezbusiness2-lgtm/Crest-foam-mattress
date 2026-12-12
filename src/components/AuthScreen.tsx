@@ -24,6 +24,7 @@ import {
   OFFICIAL_WHATSAPP_GROUP_URL,
   formatUGX,
 } from '../data/crestPlans';
+import { CrestBrandMark } from './CrestBrandMark';
 
 interface AuthScreenProps {
   isAdminLogin?: boolean;
@@ -244,15 +245,7 @@ export function AuthScreen({
         {/* Brand Header */}
         <div className="text-center">
           <div className="mx-auto inline-flex items-center gap-2.5">
-            <svg
-              viewBox="0 0 40 40"
-              className="h-10 w-10 text-sky-600"
-              aria-hidden="true"
-            >
-              <rect x="3" y="10" width="34" height="6" rx="3" fill="#0284C7" />
-              <rect x="3" y="18" width="34" height="6" rx="3" fill="#38BDF8" />
-              <rect x="3" y="26" width="34" height="6" rx="3" fill="#0F172A" />
-            </svg>
+            <CrestBrandMark size="md" />
             <span className="font-display text-3xl font-extrabold tracking-tight text-slate-900">
               {isAdminLogin ? 'CREST FOAM ADMIN' : 'CREST FOAM'}
             </span>
@@ -711,7 +704,7 @@ export function AuthScreen({
                       : 'Sign In to Admin Console'
                     : effectiveMode === 'login'
                     ? 'Login'
-                    : 'Register & Claim 5,000 UGX'}
+                    : `Register & Claim ${formatUGX(FUNDING_CONSTANTS.registrationBonus)}`}
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </button>
               </form>

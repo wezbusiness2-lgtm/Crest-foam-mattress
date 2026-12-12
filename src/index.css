@@ -126,6 +126,34 @@
   font-feature-settings: "zero" 0;
 }
 
+@keyframes crestSplashIn {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes crestSplashProgress {
+  from {
+    width: 12%;
+  }
+  to {
+    width: 100%;
+  }
+}
+
+.crest-splash-logo {
+  animation: crestSplashIn 450ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.crest-splash-bar {
+  animation: crestSplashProgress 1.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
 @media print {
   body {
     background: #ffffff !important;
@@ -137,5 +165,10 @@
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
+  }
+  .crest-splash-logo,
+  .crest-splash-bar {
+    animation: none;
+    width: 100%;
   }
 }
