@@ -8,7 +8,6 @@ import {
   Copy,
   Gift,
   ImageIcon,
-  KeyRound,
   Layers,
   Link2,
   Lock,
@@ -32,6 +31,7 @@ import {
   WalletTransaction,
 } from './InvestorAccountModal';
 import { ReferralMember } from './TeamTab';
+import { UgandaPhonePrefix } from './UgandaPhonePrefix';
 
 export interface AdminMetrics {
   totalMembers: number;
@@ -67,7 +67,6 @@ export interface AdminInvestorRecord {
   id: string;
   name: string;
   phone: string;
-  email?: string;
   inviteCode: string;
   referredByName?: string | null;
   balance: number;
@@ -89,7 +88,6 @@ export interface InvitedMemberResult {
   id: string;
   name: string;
   phone: string;
-  email?: string;
   inviteCode: string;
 }
 
@@ -100,23 +98,10 @@ export interface ObPayAdminConfig {
   source: 'env' | 'admin' | 'none';
 }
 
-export interface PasswordResetRequestRecord {
-  id: string;
-  accountId: string;
-  memberName: string;
-  memberPhone: string;
-  memberEmail?: string;
-  verificationCode: string;
-  createdAt: string;
-  expiresAtMs: number;
-  attempts: number;
-}
-
 interface AdminDashboardProps {
   metrics: AdminMetrics;
   investors: AdminInvestorRecord[];
   transactions: AdminTransactionRecord[];
-  passwordResetRequests: PasswordResetRequestRecord[];
   adminInviteCode: string;
   adminReferrals: ReferralMember[];
   adminReferralEarnings: number;
@@ -133,18 +118,12 @@ interface AdminDashboardProps {
   onInviteMember: (payload: {
     name: string;
     phone: string;
-    email?: string;
     password: string;
   }) => Promise<{ ok: boolean; invitedMember?: InvitedMemberResult; error?: string }>;
   onGrantBonus: (investorId: string, amount: number, reason: string) => Promise<void>;
   onGrantFreePlan: (investorId: string, planId: string) => Promise<void>;
   onRemovePlan: (investorId: string, investmentId: string) => Promise<void>;
   onToggleFreeze: (investorId: string, frozen: boolean) => Promise<void>;
-  onResetInvestorPassword: (
-    investorId: string,
-    mode: 'code' | 'direct',
-    newPassword?: string
-  ) => Promise<void>;
   onDeleteAccount: (investorId: string) => Promise<void>;
   onLogout?: () => void;
 }
@@ -156,7 +135,6 @@ export function AdminDashboard({
   metrics,
   investors,
   transactions,
-  passwordResetRequests,
   adminInviteCode,
   adminReferrals,
   adminReferralEarnings,
@@ -171,7 +149,6 @@ export function AdminDashboard({
   onGrantFreePlan,
   onRemovePlan,
   onToggleFreeze,
-  onResetInvestorPassword,
   onDeleteAccount,
   onLogout,
 }: AdminDashboardProps) {
@@ -181,15 +158,12 @@ export function AdminDashboard({
   const [bonusAmounts, setBonusAmounts] = useState<Record<string, string>>({});
   const [bonusReasons, setBonusReasons] = useState<Record<string, string>>({});
   const [selectedPlanIds, setSelectedPlanIds] = useState<Record<string, string>>({});
-  const [resetTempPasswords, setResetTempPasswords] = useState<Record<string, string>>({});
-  const [copiedResetId, setCopiedResetId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [inviteName, setInviteName] = useState('');
   const [invitePhone, setInvitePhone] = useState('');
-  const [inviteEmail, setInviteEmail] = useState('');
   const [invitePassword, setInvitePassword] = useState('');
   const [inviteError, setInviteError] = useState('');
   const [lastInvitedMember, setLastInvitedMember] = useState<InvitedMemberResult | null>(null);
@@ -234,17 +208,12 @@ export function AdminDashboard({
 
     const cleanName = inviteName.trim();
     const cleanedPhone = invitePhone.replace(/\s+/g, '');
-    const cleanEmail = inviteEmail.trim().toLowerCase();
     if (cleanName.length < 2) {
       setInviteError('Enter the member username (at least 2 characters).');
       return;
     }
     if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone)) {
       setInviteError('Enter a valid Ugandan phone number (07XXXXXXXX or +2567XXXXXXXX).');
-      return;
-    }
-    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
-      setInviteError('Enter a valid email address or leave email blank.');
       return;
     }
     if (invitePassword.trim().length < 4) {
@@ -256,7 +225,6 @@ export function AdminDashboard({
       const result = await onInviteMember({
         name: cleanName,
         phone: cleanedPhone,
-        email: cleanEmail || undefined,
         password: invitePassword,
       });
       if (!result.ok) {
@@ -265,7 +233,6 @@ export function AdminDashboard({
       }
       setInviteName('');
       setInvitePhone('');
-      setInviteEmail('');
       setInvitePassword('');
       if (result.invitedMember) {
         setLastInvitedMember(result.invitedMember);
@@ -296,7 +263,6 @@ export function AdminDashboard({
       return (
         inv.name.toLowerCase().includes(q) ||
         inv.phone.toLowerCase().includes(q) ||
-        (inv.email ? inv.email.toLowerCase().includes(q) : false) ||
         inv.inviteCode.toLowerCase().includes(q)
       );
     });
@@ -462,9 +428,6 @@ export function AdminDashboard({
                       <p className="mt-0.5 font-mono text-[11px] font-bold text-slate-600">
                         {inv.phone}
                       </p>
-                      {inv.email && (
-                        <p className="mt-0.5 text-[11px] font-semibold text-sky-800">{inv.email}</p>
-                      )}
                     </td>
                     <td className="px-4 py-3 align-middle">
                       <p className="font-mono font-extrabold text-sky-800">{inv.inviteCode}</p>
@@ -781,74 +744,6 @@ export function AdminDashboard({
         </div>
       </section>
 
-      {/* Active Password Reset Requests Queue */}
-      {passwordResetRequests.length > 0 && (
-        <section
-          aria-label="Password Reset Verification Requests"
-          className="rounded-3xl border border-amber-200 bg-amber-50/70 p-5 shadow-xs sm:p-6"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="inline-flex items-center gap-2 text-base font-extrabold text-slate-900">
-                <KeyRound className="h-4 w-4 text-amber-700" aria-hidden="true" />
-                Password Reset Verification Codes ({passwordResetRequests.length})
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-600">
-                Share the 6-digit code only after confirming the member&apos;s identity via WhatsApp or Telegram.
-              </p>
-            </div>
-          </div>
-
-          <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-2">
-            {passwordResetRequests.map((reqItem) => (
-              <div
-                key={reqItem.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-white px-4 py-3"
-              >
-                <div>
-                  <p className="text-sm font-bold text-slate-900">{reqItem.memberName}</p>
-                  <p className="font-mono text-xs text-slate-600">
-                    {reqItem.memberPhone}
-                    {reqItem.memberEmail ? ` · ${reqItem.memberEmail}` : ''} · Requested{' '}
-                    {reqItem.createdAt}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-1.5 font-mono text-sm font-extrabold tracking-widest text-sky-900">
-                    {reqItem.verificationCode}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(reqItem.verificationCode);
-                      } catch {
-                        // Ignore clipboard fallback
-                      }
-                      setCopiedResetId(reqItem.id);
-                      window.setTimeout(() => setCopiedResetId(null), 2000);
-                    }}
-                    className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
-                  >
-                    {copiedResetId === reqItem.id ? (
-                      <>
-                        <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                        Copied
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                        Copy Code
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
       {/* Admin Member Invitation & System Referral Link */}
       <section
         aria-label="Admin Member Invitation"
@@ -928,7 +823,7 @@ export function AdminDashboard({
               welcome bonus, or share the invite link so they can self-register.
             </p>
 
-            <form onSubmit={handleInviteSubmit} className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <form onSubmit={handleInviteSubmit} className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
               <input
                 type="text"
                 value={inviteName}
@@ -937,22 +832,17 @@ export function AdminDashboard({
                 aria-label="Invited member username"
                 className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:bg-white focus:outline-none"
               />
-              <input
-                type="tel"
-                value={invitePhone}
-                onChange={(e) => setInvitePhone(e.target.value)}
-                placeholder="07XXXXXXXX"
-                aria-label="Invited member phone number"
-                className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3.5 font-mono text-xs font-medium text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-sky-600 focus:bg-white focus:outline-none"
-              />
-              <input
-                type="email"
-                value={inviteEmail}
-                onChange={(e) => setInviteEmail(e.target.value)}
-                placeholder="Member Email (for password reset)"
-                aria-label="Invited member email"
-                className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:bg-white focus:outline-none"
-              />
+              <div className="flex min-h-[44px] w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-50 focus-within:border-sky-600 focus-within:bg-white">
+                <UgandaPhonePrefix compact />
+                <input
+                  type="tel"
+                  value={invitePhone}
+                  onChange={(e) => setInvitePhone(e.target.value)}
+                  placeholder="7XXXXXXXX or 07XXXXXXXX"
+                  aria-label="Invited member phone number"
+                  className="min-h-[44px] w-full min-w-0 bg-transparent px-3 font-mono text-xs font-medium text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none"
+                />
+              </div>
               <input
                 type="password"
                 value={invitePassword}
@@ -961,7 +851,7 @@ export function AdminDashboard({
                 aria-label="Invited member initial password"
                 className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:bg-white focus:outline-none"
               />
-              <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="sm:col-span-3 flex flex-wrap items-center justify-between gap-2 pt-1">
                 <span className="text-[11px] text-slate-500">
                   Member can sign in immediately with phone &amp; password.
                 </span>
@@ -1156,7 +1046,7 @@ export function AdminDashboard({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search investor by name, email, phone, or invite code..."
+            placeholder="Search investor by name, phone, or invite code..."
             aria-label="Search investors"
             className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 pr-4 pl-10 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:bg-white focus:outline-none"
           />
@@ -1234,8 +1124,7 @@ export function AdminDashboard({
                       )}
                     </div>
                     <p className="mt-1 font-mono text-xs text-slate-500">
-                      {investor.phone}
-                      {investor.email ? ` · ${investor.email}` : ''} · Invite: {investor.inviteCode}
+                      {investor.phone} · Invite: {investor.inviteCode}
                       {investor.referredByName ? ` · Invited by: ${investor.referredByName}` : ''} · Joined:{' '}
                       {investor.createdAt}
                     </p>
@@ -1503,66 +1392,6 @@ export function AdminDashboard({
                     </div>
                   </form>
                 </div>
-
-                {/* Admin Password Reset Controls */}
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const tempPass = (resetTempPasswords[investor.id] ?? '').trim();
-                    if (tempPass.length < 6) return;
-                    void runAction(`reset-pass-${investor.id}`, async () => {
-                      await onResetInvestorPassword(investor.id, 'direct', tempPass);
-                      setResetTempPasswords((prev) => ({ ...prev, [investor.id]: '' }));
-                    });
-                  }}
-                  className="mt-3 flex flex-col gap-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="flex items-center gap-2">
-                    <KeyRound className="h-4 w-4 shrink-0 text-sky-600" aria-hidden="true" />
-                    <span className="text-xs font-bold text-slate-800">
-                      Password Reset &amp; Recovery
-                    </span>
-                  </div>
-                  <div className="flex flex-1 flex-col gap-2 sm:max-w-xl sm:flex-row sm:items-center sm:justify-end">
-                    <button
-                      type="button"
-                      disabled={busyKey === `reset-code-${investor.id}`}
-                      onClick={() =>
-                        void runAction(`reset-code-${investor.id}`, () =>
-                          onResetInvestorPassword(investor.id, 'code')
-                        )
-                      }
-                      className="min-h-[40px] rounded-xl border border-sky-200 bg-white px-3.5 text-xs font-bold text-sky-800 hover:bg-sky-50 disabled:opacity-60 whitespace-nowrap cursor-pointer"
-                    >
-                      {busyKey === `reset-code-${investor.id}`
-                        ? 'Generating...'
-                        : 'Issue 6-Digit Reset Code'}
-                    </button>
-                    <input
-                      type="password"
-                      value={resetTempPasswords[investor.id] ?? ''}
-                      onChange={(e) =>
-                        setResetTempPasswords((prev) => ({
-                          ...prev,
-                          [investor.id]: e.target.value,
-                        }))
-                      }
-                      placeholder="Set Temp Password (min 6 chars)"
-                      aria-label={`Temporary password for ${investor.name}`}
-                      className="min-h-[40px] flex-1 rounded-xl border border-slate-300 bg-white px-3 text-xs text-slate-900 focus:border-sky-600 focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={
-                        busyKey === `reset-pass-${investor.id}` ||
-                        (resetTempPasswords[investor.id] ?? '').trim().length < 6
-                      }
-                      className="min-h-[40px] rounded-xl bg-slate-900 px-3.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
-                    >
-                      Set Password
-                    </button>
-                  </div>
-                </form>
               </section>
             );
           })}

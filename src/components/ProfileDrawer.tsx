@@ -23,20 +23,19 @@ import {
 } from '../data/crestPlans';
 import { BoundWithdrawAccount, WalletTransaction } from './InvestorAccountModal';
 import { TransactionHistoryTable } from './TransactionHistoryTable';
+import { UgandaPhonePrefix } from './UgandaPhonePrefix';
 
 interface ProfileDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   investorName: string;
   investorPhone: string;
-  investorEmail: string;
   balance: number;
   boundWithdrawAccount: BoundWithdrawAccount | null;
   transactions: WalletTransaction[];
   onUpdateProfile: (
     name: string,
-    phone: string,
-    email: string
+    phone: string
   ) => Promise<{ ok: boolean; message?: string }>;
   onBindWithdrawAccount: (payload: {
     provider: 'MTN MoMo' | 'Airtel Money';
@@ -57,7 +56,6 @@ export function ProfileDrawer({
   onClose,
   investorName,
   investorPhone,
-  investorEmail,
   balance,
   boundWithdrawAccount,
   transactions,
@@ -73,7 +71,6 @@ export function ProfileDrawer({
   >('menu');
   const [editName, setEditName] = useState(investorName);
   const [editPhone, setEditPhone] = useState(investorPhone);
-  const [editEmail, setEditEmail] = useState(investorEmail);
   const [bindProvider, setBindProvider] = useState<'MTN MoMo' | 'Airtel Money'>(
     boundWithdrawAccount?.provider ?? 'MTN MoMo'
   );
@@ -111,13 +108,8 @@ export function ProfileDrawer({
       setProfileError('Username must be at least 2 characters.');
       return;
     }
-    const cleanEmail = editEmail.trim().toLowerCase();
-    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
-      setProfileError('Enter a valid email address.');
-      return;
-    }
     setIsSavingProfile(true);
-    const res = await onUpdateProfile(editName.trim(), editPhone.trim(), cleanEmail);
+    const res = await onUpdateProfile(editName.trim(), editPhone.trim());
     setIsSavingProfile(false);
     if (!res.ok) {
       setProfileError(res.message || 'Could not update personal information.');
@@ -222,7 +214,6 @@ export function ProfileDrawer({
               </h2>
               <p className="text-xs text-slate-500">
                 {investorName} · {investorPhone}
-                {investorEmail ? ` · ${investorEmail}` : ''}
               </p>
             </div>
           </div>
@@ -244,7 +235,6 @@ export function ProfileDrawer({
               onClick={() => {
                 setEditName(investorName);
                 setEditPhone(investorPhone);
-                setEditEmail(investorEmail);
                 setProfileError('');
                 setSavedMsg('');
                 setSubView('personal');
@@ -460,26 +450,17 @@ export function ProfileDrawer({
               <label htmlFor="profile-phone" className="block text-xs font-medium text-slate-600">
                 Mobile Money Number
               </label>
-              <input
-                id="profile-phone"
-                type="tel"
-                value={editPhone}
-                onChange={(e) => setEditPhone(e.target.value)}
-                className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 font-mono text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label htmlFor="profile-email" className="block text-xs font-medium text-slate-600">
-                Recovery Email Address
-              </label>
-              <input
-                id="profile-email"
-                type="email"
-                value={editEmail}
-                onChange={(e) => setEditEmail(e.target.value)}
-                placeholder="name@gmail.com"
-                className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
-              />
+              <div className="mt-1.5 flex min-h-[44px] w-full overflow-hidden rounded-xl border border-slate-200 bg-white focus-within:border-sky-600">
+                <UgandaPhonePrefix />
+                <input
+                  id="profile-phone"
+                  type="tel"
+                  value={editPhone}
+                  onChange={(e) => setEditPhone(e.target.value)}
+                  placeholder="7XXXXXXXX or 07XXXXXXXX"
+                  className="min-h-[44px] w-full min-w-0 bg-transparent px-3 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none"
+                />
+              </div>
             </div>
             {profileError && (
               <p className="rounded-xl bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-700">
@@ -546,15 +527,18 @@ export function ProfileDrawer({
               <label htmlFor="drawer-bind-phone" className="block text-xs font-bold text-slate-700">
                 {bindProvider} Payout Phone Number
               </label>
-              <input
-                id="drawer-bind-phone"
-                type="tel"
-                value={bindPhone}
-                onChange={(e) => setBindPhone(e.target.value)}
-                required
-                placeholder="07XXXXXXXX or +2567XXXXXXXX"
-                className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 font-mono text-sm font-bold text-slate-900 focus:border-sky-600 focus:outline-none"
-              />
+              <div className="mt-1.5 flex min-h-[44px] w-full overflow-hidden rounded-xl border border-slate-200 bg-white focus-within:border-sky-600">
+                <UgandaPhonePrefix />
+                <input
+                  id="drawer-bind-phone"
+                  type="tel"
+                  value={bindPhone}
+                  onChange={(e) => setBindPhone(e.target.value)}
+                  required
+                  placeholder="7XXXXXXXX or 07XXXXXXXX"
+                  className="min-h-[44px] w-full min-w-0 bg-transparent px-3 font-mono text-sm font-bold text-slate-900 placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 focus:outline-none"
+                />
+              </div>
             </div>
             {bindError && (
               <p className="rounded-xl bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700">

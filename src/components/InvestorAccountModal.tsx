@@ -6,6 +6,7 @@ import {
   VipPlan,
   formatUGX,
 } from '../data/crestPlans';
+import { UgandaPhonePrefix } from './UgandaPhonePrefix';
 
 export interface BoundWithdrawAccount {
   provider: 'MTN MoMo' | 'Airtel Money';
@@ -236,15 +237,18 @@ export function InvestorAccountModal({
                 <label htmlFor="reg-phone" className="block text-xs font-medium text-slate-700">
                   Mobile Money Number (MTN / Airtel)
                 </label>
-                <input
-                  id="reg-phone"
-                  type="tel"
-                  required
-                  value={phoneInput}
-                  onChange={(e) => setPhoneInput(e.target.value)}
-                  placeholder="e.g., +256772000111"
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 px-3.5 py-2.5 font-mono text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
-                />
+                <div className="mt-1.5 flex w-full overflow-hidden rounded-lg border border-slate-300 bg-white focus-within:border-sky-600">
+                  <UgandaPhonePrefix compact />
+                  <input
+                    id="reg-phone"
+                    type="tel"
+                    required
+                    value={phoneInput}
+                    onChange={(e) => setPhoneInput(e.target.value)}
+                    placeholder="7XXXXXXXX or 07XXXXXXXX"
+                    className="w-full min-w-0 bg-transparent px-3 py-2.5 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none"
+                  />
+                </div>
               </div>
 
               <div>

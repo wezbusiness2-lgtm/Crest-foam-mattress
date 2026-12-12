@@ -10,18 +10,13 @@ import {
   Gift,
   KeyRound,
   LogIn,
-  Mail,
-  MessageCircle,
   RefreshCw,
-  Send,
   ShieldCheck,
   User,
   UserPlus,
 } from 'lucide-react';
 import {
   FUNDING_CONSTANTS,
-  OFFICIAL_TELEGRAM_GROUP_URL,
-  OFFICIAL_WHATSAPP_GROUP_URL,
   formatUGX,
 } from '../data/crestPlans';
 import { CrestBrandMark } from './CrestBrandMark';
@@ -35,7 +30,6 @@ interface AuthScreenProps {
     mode: 'login' | 'register';
     name: string;
     phone: string;
-    email?: string;
     password: string;
     referralCode: string;
   }) => Promise<{ ok: boolean; error?: string }>;
@@ -44,14 +38,9 @@ interface AuthScreenProps {
     phone: string;
     password: string;
   }) => Promise<{ ok: boolean; error?: string }>;
-  onRequestPasswordReset: (payload: {
-    email: string;
+  onResetPassword: (payload: {
     phone: string;
-  }) => Promise<{ ok: boolean; message?: string; error?: string }>;
-  onConfirmPasswordReset: (payload: {
-    email: string;
-    phone: string;
-    code: string;
+    name: string;
     newPassword: string;
   }) => Promise<{ ok: boolean; message?: string; error?: string }>;
 }
@@ -62,8 +51,7 @@ export function AuthScreen({
   onExitAdminLogin,
   onAuthenticate,
   onRegisterAdmin,
-  onRequestPasswordReset,
-  onConfirmPasswordReset,
+  onResetPassword,
 }: AuthScreenProps) {
   const urlRef =
     typeof window !== 'undefined' && !isAdminLogin
@@ -76,14 +64,12 @@ export function AuthScreen({
     !isAdminLogin && urlRef ? 'register' : 'login'
   );
   const [isResetMode, setIsResetMode] = useState(false);
-  const [resetStep, setResetStep] = useState<'request' | 'confirm'>('request');
-  const [resetCode, setResetCode] = useState('');
+  const [resetName, setResetName] = useState('');
   const [resetNewPassword, setResetNewPassword] = useState('');
   const [resetConfirmPassword, setResetConfirmPassword] = useState('');
   const [showResetPassword, setShowResetPassword] = useState(false);
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
-  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [referralCode, setReferralCode] = useState(urlRef);
@@ -147,12 +133,6 @@ export function AuthScreen({
       return;
     }
 
-    const cleanEmail = email.trim().toLowerCase();
-    if (effectiveMode === 'register' && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
-      setError('Enter a valid email address for account recovery and password reset.');
-      return;
-    }
-
     const cleanReferralCode = referralCode.trim().toUpperCase().replace(/\s+/g, '');
     if (effectiveMode === 'register' && !cleanReferralCode) {
       setError('Enter your Sponsor Referral Code to register.');
@@ -165,7 +145,6 @@ export function AuthScreen({
       mode: effectiveMode,
       name: effectiveMode === 'register' ? name.trim() : 'Crest Investor',
       phone: cleanedPhone,
-      email: effectiveMode === 'register' ? cleanEmail : undefined,
       password,
       referralCode: effectiveMode === 'register' ? cleanReferralCode : '',
     });
@@ -178,58 +157,20 @@ export function AuthScreen({
     }
   };
 
-  const handleRequestResetSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setResetNotice('');
-    const cleanEmail = email.trim().toLowerCase();
-    const cleanedPhone = phone.replace(/\s+/g, '');
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
-      setError('Enter your registered email address.');
-      return;
-    }
-    if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone)) {
-      setError('Enter your registered phone number (7XXXXXXXX or 07XXXXXXXX).');
-      return;
-    }
-
-    setIsSubmitting(true);
-    const res = await onRequestPasswordReset({
-      email: cleanEmail,
-      phone: cleanedPhone,
-    });
-    setIsSubmitting(false);
-
-    if (!res.ok) {
-      setError(res.error || 'Could not initiate password reset.');
-      return;
-    }
-    setResetNotice(
-      res.message ||
-        'Reset request recorded after matching email and phone number. Check your inbox or contact Crest Foam Support for your 6-digit verification code.'
-    );
-    setResetStep('confirm');
-  };
-
-  const handleConfirmResetSubmit = async (e: React.FormEvent) => {
+  const handleSelfResetSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setResetNotice('');
 
-    const cleanEmail = email.trim().toLowerCase();
     const cleanedPhone = phone.replace(/\s+/g, '');
-    const cleanedCode = resetCode.replace(/\s+/g, '');
+    const cleanedName = resetName.trim();
 
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
-      setError('Enter your registered email address.');
-      return;
-    }
     if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone)) {
-      setError('Enter your registered Ugandan phone number.');
+      setError('Enter your registered Ugandan phone number (07XXXXXXXX or +2567XXXXXXXX).');
       return;
     }
-    if (!/^\d{6}$/.test(cleanedCode)) {
-      setError('Enter the 6-digit verification code.');
+    if (cleanedName.length < 2) {
+      setError('Enter the username registered on your account.');
       return;
     }
     if (resetNewPassword.trim().length < 6) {
@@ -242,10 +183,9 @@ export function AuthScreen({
     }
 
     setIsSubmitting(true);
-    const res = await onConfirmPasswordReset({
-      email: cleanEmail,
+    const res = await onResetPassword({
       phone: cleanedPhone,
-      code: cleanedCode,
+      name: cleanedName,
       newPassword: resetNewPassword,
     });
     setIsSubmitting(false);
@@ -256,8 +196,7 @@ export function AuthScreen({
     }
 
     setIsResetMode(false);
-    setResetStep('request');
-    setResetCode('');
+    setResetName('');
     setResetNewPassword('');
     setResetConfirmPassword('');
     setPassword('');
@@ -327,7 +266,7 @@ export function AuthScreen({
                   Back to Login
                 </button>
                 <span className="rounded-lg bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-sky-800">
-                  {resetStep === 'request' ? 'Step 1 of 2' : 'Step 2 of 2'}
+                  Instant Reset
                 </span>
               </div>
 
@@ -335,209 +274,94 @@ export function AuthScreen({
                 Reset Account Password
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                {resetStep === 'request'
-                  ? 'Enter both your registered email address and phone number to receive a 6-digit password reset code.'
-                  : 'Verify your registered email and phone number with the 6-digit code, then choose a new password.'}
+                Enter your registered Ugandan phone number and username to set a new password on your own right away.
               </p>
 
-              {resetStep === 'request' ? (
-                <form onSubmit={handleRequestResetSubmit} className="mt-4 space-y-3.5">
-                  <div className="relative">
-                    <Mail
-                      className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
-                      aria-hidden="true"
-                    />
-                    <input
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="Registered Email Address (e.g., name@gmail.com)"
-                      aria-label="Registered email address"
-                      className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
-                    />
-                  </div>
+              <form onSubmit={handleSelfResetSubmit} className="mt-4 space-y-3.5">
+                <div className="flex min-h-[48px] w-full overflow-hidden rounded-xl border border-slate-200 bg-white focus-within:border-sky-600">
+                  <UgandaPhonePrefix />
+                  <input
+                    type="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="7XXXXXXXX or 07XXXXXXXX"
+                    aria-label="Registered phone number"
+                    className="min-h-[48px] w-full min-w-0 bg-transparent px-3 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none"
+                  />
+                </div>
 
-                  <div className="flex min-h-[48px] w-full overflow-hidden rounded-xl border border-slate-200 bg-white focus-within:border-sky-600">
-                    <UgandaPhonePrefix />
-                    <input
-                      type="tel"
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="7XXXXXXXX or 07XXXXXXXX"
-                      aria-label="Registered phone number"
-                      className="min-h-[48px] w-full min-w-0 bg-transparent px-3 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none"
-                    />
-                  </div>
+                <div className="relative">
+                  <User
+                    className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    value={resetName}
+                    onChange={(e) => setResetName(e.target.value)}
+                    placeholder="Registered Username (e.g., SarahN)"
+                    aria-label="Registered username"
+                    className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                  />
+                </div>
 
-                  {error && (
-                    <p className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
-                      {error}
-                    </p>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={isSubmitting}
-                    className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-5 text-sm font-bold text-white shadow-md shadow-sky-600/20 hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
-                  >
-                    {isSubmitting ? 'Sending Request...' : 'Request 6-Digit Reset Code'}
-                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                  </button>
-
+                <div className="relative">
+                  <KeyRound
+                    className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type={showResetPassword ? 'text' : 'password'}
+                    value={resetNewPassword}
+                    onChange={(e) => setResetNewPassword(e.target.value)}
+                    placeholder="New Password (min 6 characters)"
+                    aria-label="New password"
+                    className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-11 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                  />
                   <button
                     type="button"
-                    onClick={() => {
-                      setError('');
-                      setResetStep('confirm');
-                    }}
-                    className="w-full text-center text-xs font-semibold text-sky-700 hover:underline cursor-pointer"
+                    onClick={() => setShowResetPassword((prev) => !prev)}
+                    aria-label={showResetPassword ? 'Hide password' : 'Show password'}
+                    className="absolute top-1/2 right-1.5 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-sky-700 hover:bg-sky-50 cursor-pointer"
                   >
-                    Already have a 6-digit code? Enter it now
+                    {showResetPassword ? (
+                      <EyeOff className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="h-4 w-4" aria-hidden="true" />
+                    )}
                   </button>
-                </form>
-              ) : (
-                <form onSubmit={handleConfirmResetSubmit} className="mt-4 space-y-3.5">
-                  <div className="relative">
-                    <Mail
-                      className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
-                      aria-hidden="true"
-                    />
-                    <input
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="Registered Email Address (e.g., name@gmail.com)"
-                      aria-label="Registered email address"
-                      className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
-                    />
-                  </div>
+                </div>
 
-                  <div className="flex min-h-[48px] w-full overflow-hidden rounded-xl border border-slate-200 bg-white focus-within:border-sky-600">
-                    <UgandaPhonePrefix />
-                    <input
-                      type="tel"
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="7XXXXXXXX or 07XXXXXXXX"
-                      aria-label="Registered phone number"
-                      className="min-h-[48px] w-full min-w-0 bg-transparent px-3 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none"
-                    />
-                  </div>
+                <div className="relative">
+                  <KeyRound
+                    className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type={showResetPassword ? 'text' : 'password'}
+                    value={resetConfirmPassword}
+                    onChange={(e) => setResetConfirmPassword(e.target.value)}
+                    placeholder="Confirm New Password"
+                    aria-label="Confirm new password"
+                    className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                  />
+                </div>
 
-                  <div className="relative">
-                    <ShieldCheck
-                      className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
-                      aria-hidden="true"
-                    />
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={6}
-                      value={resetCode}
-                      onChange={(e) => setResetCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      placeholder="6-Digit Verification Code"
-                      aria-label="6-digit verification code"
-                      className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 font-mono text-sm tracking-[0.25em] text-slate-900 placeholder:font-sans placeholder:tracking-normal placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
-                    />
-                  </div>
+                {error && (
+                  <p className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+                    {error}
+                  </p>
+                )}
 
-                  <div className="relative">
-                    <KeyRound
-                      className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
-                      aria-hidden="true"
-                    />
-                    <input
-                      type={showResetPassword ? 'text' : 'password'}
-                      value={resetNewPassword}
-                      onChange={(e) => setResetNewPassword(e.target.value)}
-                      placeholder="New Password (min 6 characters)"
-                      aria-label="New password"
-                      className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-11 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowResetPassword((prev) => !prev)}
-                      aria-label={showResetPassword ? 'Hide password' : 'Show password'}
-                      className="absolute top-1/2 right-1.5 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-sky-700 hover:bg-sky-50 cursor-pointer"
-                    >
-                      {showResetPassword ? (
-                        <EyeOff className="h-4 w-4" aria-hidden="true" />
-                      ) : (
-                        <Eye className="h-4 w-4" aria-hidden="true" />
-                      )}
-                    </button>
-                  </div>
-
-                  <div className="relative">
-                    <KeyRound
-                      className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
-                      aria-hidden="true"
-                    />
-                    <input
-                      type={showResetPassword ? 'text' : 'password'}
-                      value={resetConfirmPassword}
-                      onChange={(e) => setResetConfirmPassword(e.target.value)}
-                      placeholder="Confirm New Password"
-                      aria-label="Confirm new password"
-                      className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
-                    />
-                  </div>
-
-                  {error && (
-                    <p className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
-                      {error}
-                    </p>
-                  )}
-
-                  {resetNotice && (
-                    <p className="rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs font-medium text-sky-800">
-                      {resetNotice}
-                    </p>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={isSubmitting}
-                    className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-5 text-sm font-bold text-white shadow-md shadow-sky-600/20 hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
-                  >
-                    {isSubmitting ? 'Updating Password...' : 'Confirm Reset & Update Password'}
-                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                  </button>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setError('');
-                        setResetStep('request');
-                      }}
-                      className="font-semibold text-slate-600 hover:text-sky-700 cursor-pointer"
-                    >
-                      Request a new code
-                    </button>
-                    <div className="flex items-center gap-3">
-                      <a
-                        href={OFFICIAL_TELEGRAM_GROUP_URL}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 font-semibold text-sky-700 hover:underline"
-                      >
-                        <Send className="h-3 w-3" aria-hidden="true" />
-                        Telegram Support
-                      </a>
-                      <a
-                        href={OFFICIAL_WHATSAPP_GROUP_URL}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:underline"
-                      >
-                        <MessageCircle className="h-3 w-3" aria-hidden="true" />
-                        WhatsApp
-                      </a>
-                    </div>
-                  </div>
-                </form>
-              )}
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-5 text-sm font-bold text-white shadow-md shadow-sky-600/20 hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
+                >
+                  {isSubmitting ? 'Updating Password...' : 'Reset Password'}
+                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </form>
             </div>
           ) : (
             <>
@@ -617,24 +441,6 @@ export function AuthScreen({
                     className="min-h-[48px] w-full min-w-0 bg-transparent px-3 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none"
                   />
                 </div>
-
-                {!isAdminLogin && effectiveMode === 'register' && (
-                  <div className="relative">
-                    <Mail
-                      className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
-                      aria-hidden="true"
-                    />
-                    <input
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="Email Address (for password reset)"
-                      aria-label="Email address"
-                      className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
-                    />
-                  </div>
-                )}
 
                 <div className="relative">
                   <KeyRound
@@ -728,7 +534,6 @@ export function AuthScreen({
                       onClick={() => {
                         setError('');
                         setResetNotice('');
-                        setResetStep('request');
                         setIsResetMode(true);
                       }}
                       className="font-semibold text-sky-700 hover:text-sky-800 cursor-pointer"
@@ -779,7 +584,13 @@ export function AuthScreen({
                   {onExitAdminLogin && (
                     <button
                       type="button"
-                      onClick={onExitAdminLogin}
+                      onClick={() => {
+                        setError('');
+                        setResetNotice('');
+                        setPassword('');
+                        setConfirmPassword('');
+                        onExitAdminLogin();
+                      }}
                       className="font-semibold text-sky-700 hover:underline cursor-pointer"
                     >
                       Return to Investor Portal

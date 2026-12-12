@@ -62,7 +62,6 @@ import {
   AdminTransactionRecord,
   InvitedMemberResult,
   ObPayAdminConfig,
-  PasswordResetRequestRecord,
 } from './components/AdminDashboard';
 
 type AppTab = 'home' | 'search' | 'team' | 'calculator';
@@ -72,7 +71,6 @@ interface ServerAccountPayload {
   role?: 'investor' | 'admin';
   name: string;
   phone: string;
-  email?: string;
   inviteCode: string;
   balance: number;
   totalInvested: number;
@@ -101,7 +99,7 @@ function detectAdminRoute(): boolean {
   if (typeof window === 'undefined') return false;
   const params = new URLSearchParams(window.location.search);
   const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
-  return params.get('admin') === '1' || path === '/admin';
+  return params.get('admin') === '1' || params.get('admin') === 'true' || path === '/admin';
 }
 
 export default function App() {
@@ -122,7 +120,6 @@ export default function App() {
   const [boundWithdrawAccount, setBoundWithdrawAccount] = useState<BoundWithdrawAccount | null>(null);
   const [investorName, setInvestorName] = useState('Crest Investor');
   const [investorPhone, setInvestorPhone] = useState('+256 772 000 111');
-  const [investorEmail, setInvestorEmail] = useState('');
   const [inviteCode, setInviteCode] = useState('');
   const [balance, setBalance] = useState<number>(FUNDING_CONSTANTS.registrationBonus);
   const [totalInvested, setTotalInvested] = useState<number>(0);
@@ -172,7 +169,6 @@ export default function App() {
   });
   const [adminInvestors, setAdminInvestors] = useState<AdminInvestorRecord[]>([]);
   const [adminTransactions, setAdminTransactions] = useState<AdminTransactionRecord[]>([]);
-  const [adminResetRequests, setAdminResetRequests] = useState<PasswordResetRequestRecord[]>([]);
   const [adminInviteSummary, setAdminInviteSummary] = useState<{
     inviteCode: string;
     referrals: ReferralMember[];
@@ -214,7 +210,6 @@ export default function App() {
     setBoundWithdrawAccount(account.boundWithdrawAccount ?? null);
     setInvestorName(account.name);
     setInvestorPhone(account.phone);
-    setInvestorEmail(account.email ?? '');
     setInviteCode(account.inviteCode);
     setBalance(account.balance);
     setTotalInvested(account.totalInvested);
@@ -288,8 +283,10 @@ export default function App() {
       const adminStatusRes = await apiFetch<{ adminExists: boolean }>('/api/auth/admin-status', {
         method: 'GET',
       });
-      if (!cancelled && adminStatusRes.ok && adminStatusRes.data) {
-        setAdminExists(Boolean(adminStatusRes.data.adminExists));
+      if (!cancelled) {
+        setAdminExists(
+          adminStatusRes.ok && adminStatusRes.data ? Boolean(adminStatusRes.data.adminExists) : true
+        );
       }
 
       if (savedToken) {
@@ -446,7 +443,6 @@ export default function App() {
       metrics: AdminMetrics;
       investors: AdminInvestorRecord[];
       transactions?: AdminTransactionRecord[];
-      passwordResetRequests?: PasswordResetRequestRecord[];
       adminInvite?: {
         inviteCode: string;
         referrals: ReferralMember[];
@@ -462,9 +458,6 @@ export default function App() {
       setAdminInvestors(res.data.investors);
       if (Array.isArray(res.data.transactions)) {
         setAdminTransactions(res.data.transactions);
-      }
-      if (Array.isArray(res.data.passwordResetRequests)) {
-        setAdminResetRequests(res.data.passwordResetRequests);
       }
       if (res.data.adminInvite) {
         setAdminInviteSummary(res.data.adminInvite);
@@ -491,14 +484,12 @@ export default function App() {
     mode,
     name,
     phone,
-    email,
     password,
     referralCode,
   }: {
     mode: 'login' | 'register';
     name: string;
     phone: string;
-    email?: string;
     password?: string;
     referralCode: string;
   }): Promise<{ ok: boolean; error?: string }> => {
@@ -510,7 +501,6 @@ export default function App() {
           mode,
           name,
           phone,
-          email: email || undefined,
           password: password || '',
           referralCode,
         }),
@@ -781,12 +771,11 @@ export default function App() {
 
   const handleUpdateProfile = async (
     name: string,
-    phone: string,
-    email?: string
+    phone: string
   ): Promise<{ ok: boolean; message?: string }> => {
     const res = await apiFetch<{ account: ServerAccountPayload }>('/api/account/profile', {
       method: 'PATCH',
-      body: JSON.stringify({ name, phone, email }),
+      body: JSON.stringify({ name, phone }),
     });
     if (!res.ok || !res.data) {
       const msg = res.error || 'Failed to update profile.';
@@ -805,7 +794,6 @@ export default function App() {
         metrics: AdminMetrics;
         investors: AdminInvestorRecord[];
         transactions?: AdminTransactionRecord[];
-        passwordResetRequests?: PasswordResetRequestRecord[];
         adminInvite?: {
           inviteCode: string;
           referrals: ReferralMember[];
@@ -827,9 +815,6 @@ export default function App() {
     if (Array.isArray(res.data.transactions)) {
       setAdminTransactions(res.data.transactions);
     }
-    if (Array.isArray(res.data.passwordResetRequests)) {
-      setAdminResetRequests(res.data.passwordResetRequests);
-    }
     if (res.data.adminInvite) {
       setAdminInviteSummary(res.data.adminInvite);
       setInviteCode(res.data.adminInvite.inviteCode);
@@ -847,7 +832,6 @@ export default function App() {
   const handleAdminInviteMember = async (payload: {
     name: string;
     phone: string;
-    email?: string;
     password: string;
   }): Promise<{ ok: boolean; invitedMember?: InvitedMemberResult; error?: string }> => {
     const res = await apiFetch<{
@@ -976,27 +960,9 @@ export default function App() {
     applyAdminResponse(res, 'Could not query OBPay account details.');
   };
 
-  const handleRequestPasswordReset = async (payload: {
-    email: string;
+  const handleResetPassword = async (payload: {
     phone: string;
-  }): Promise<{ ok: boolean; message?: string; error?: string }> => {
-    const res = await apiFetch<{ ok: boolean; message?: string }>(
-      '/api/auth/password-reset/request',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }
-    );
-    if (!res.ok || !res.data) {
-      return { ok: false, error: res.error || 'Could not initiate password reset.' };
-    }
-    return { ok: true, message: res.data.message };
-  };
-
-  const handleConfirmPasswordReset = async (payload: {
-    email: string;
-    phone: string;
-    code: string;
+    name: string;
     newPassword: string;
   }): Promise<{ ok: boolean; message?: string; error?: string }> => {
     const res = await apiFetch<{ ok: boolean; message?: string }>(
@@ -1034,24 +1000,6 @@ export default function App() {
     return { ok: true, message: res.data.message || 'Account password updated securely.' };
   };
 
-  const handleAdminResetInvestorPassword = async (
-    investorId: string,
-    mode: 'code' | 'direct',
-    newPassword?: string
-  ) => {
-    const res = await apiFetch<{
-      metrics: AdminMetrics;
-      investors: AdminInvestorRecord[];
-      transactions?: AdminTransactionRecord[];
-      passwordResetRequests?: PasswordResetRequestRecord[];
-      message?: string;
-    }>(`/api/admin/investors/${encodeURIComponent(investorId)}/reset-password`, {
-      method: 'POST',
-      body: JSON.stringify({ mode, newPassword }),
-    });
-    applyAdminResponse(res, 'Could not reset member password.');
-  };
-
   const fetchAdminStatus = async () => {
     const adminStatusRes = await apiFetch<{ adminExists: boolean }>('/api/auth/admin-status', {
       method: 'GET',
@@ -1086,8 +1034,7 @@ export default function App() {
         onExitAdminLogin={handleExitAdminLogin}
         onAuthenticate={handleAuthenticate}
         onRegisterAdmin={handleRegisterAdmin}
-        onRequestPasswordReset={handleRequestPasswordReset}
-        onConfirmPasswordReset={handleConfirmPasswordReset}
+        onResetPassword={handleResetPassword}
       />
     );
   }
@@ -1112,7 +1059,6 @@ export default function App() {
     setActiveTab('home');
     setWithdrawFrozen(false);
     setBoundWithdrawAccount(null);
-    setInvestorEmail('');
     setAdminMetrics({
       totalMembers: 0,
       totalActiveInvestors: 0,
@@ -1124,7 +1070,6 @@ export default function App() {
     });
     setAdminInvestors([]);
     setAdminTransactions([]);
-    setAdminResetRequests([]);
     setAdminInviteSummary({ inviteCode: '', referrals: [], referralEarnings: 0 });
     setIsProfileOpen(false);
     setTxModal({ open: false, mode: 'deposit' });
@@ -1176,7 +1121,6 @@ export default function App() {
             metrics={adminMetrics}
             investors={adminInvestors}
             transactions={adminTransactions}
-            passwordResetRequests={adminResetRequests}
             adminInviteCode={adminInviteSummary.inviteCode || inviteCode}
             adminReferrals={adminInviteSummary.referrals}
             adminReferralEarnings={adminInviteSummary.referralEarnings}
@@ -1191,7 +1135,6 @@ export default function App() {
             onGrantFreePlan={handleAdminGrantFreePlan}
             onRemovePlan={handleAdminRemovePlan}
             onToggleFreeze={handleAdminToggleFreeze}
-            onResetInvestorPassword={handleAdminResetInvestorPassword}
             onDeleteAccount={handleAdminDeleteAccount}
             onLogout={handleLogout}
           />
@@ -1709,7 +1652,6 @@ export default function App() {
         onClose={() => setIsProfileOpen(false)}
         investorName={investorName}
         investorPhone={investorPhone}
-        investorEmail={investorEmail}
         balance={balance}
         boundWithdrawAccount={boundWithdrawAccount}
         transactions={transactions}
