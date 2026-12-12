@@ -59,6 +59,7 @@ import {
   AdminDashboard,
   AdminInvestorRecord,
   AdminMetrics,
+  AdminPersistenceStatus,
   AdminTransactionRecord,
   InvitedMemberResult,
   ObPayAdminConfig,
@@ -183,6 +184,9 @@ export default function App() {
     subMerchantId: '',
     source: 'none',
   });
+  const [adminPersistenceStatus, setAdminPersistenceStatus] = useState<
+    AdminPersistenceStatus | undefined
+  >(undefined);
   const [adminLoading, setAdminLoading] = useState(false);
 
   // UI Overlays & Feedback
@@ -449,6 +453,7 @@ export default function App() {
         referralEarnings: number;
       };
       obpayConfig?: ObPayAdminConfig;
+      persistenceStatus?: AdminPersistenceStatus;
     }>('/api/admin/overview', { method: 'GET' }, tokenOverride);
     if (!silent) {
       setAdminLoading(false);
@@ -467,6 +472,9 @@ export default function App() {
       }
       if (res.data.obpayConfig) {
         setAdminObpayConfig(res.data.obpayConfig);
+      }
+      if (res.data.persistenceStatus) {
+        setAdminPersistenceStatus(res.data.persistenceStatus);
       }
     } else if (!silent && res.error) {
       showToast('error', res.error);
@@ -800,6 +808,7 @@ export default function App() {
           referralEarnings: number;
         };
         obpayConfig?: ObPayAdminConfig;
+        persistenceStatus?: AdminPersistenceStatus;
         message?: string;
       };
       error?: string;
@@ -824,9 +833,24 @@ export default function App() {
     if (res.data.obpayConfig) {
       setAdminObpayConfig(res.data.obpayConfig);
     }
+    if (res.data.persistenceStatus) {
+      setAdminPersistenceStatus(res.data.persistenceStatus);
+    }
     if (res.data.message) {
       showToast('success', res.data.message);
     }
+  };
+
+  const handleLoadTransactionScreenshot = async (txId: string): Promise<string | null> => {
+    const res = await apiFetch<{ screenshot?: string }>(
+      `/api/admin/transactions/${encodeURIComponent(txId)}/screenshot`,
+      { method: 'GET' }
+    );
+    if (!res.ok || !res.data?.screenshot) {
+      showToast('error', res.error || 'Could not load deposit screenshot.');
+      return null;
+    }
+    return res.data.screenshot;
   };
 
   const handleAdminInviteMember = async (payload: {
@@ -1125,10 +1149,12 @@ export default function App() {
             adminReferrals={adminInviteSummary.referrals}
             adminReferralEarnings={adminInviteSummary.referralEarnings}
             obpayConfig={adminObpayConfig}
+            persistenceStatus={adminPersistenceStatus}
             loading={adminLoading}
             onRefresh={() => fetchAdminOverview(sessionToken)}
             onSaveObPayConfig={handleSaveObPayConfig}
             onDetectObPayConfig={handleDetectObPayConfig}
+            onLoadTransactionScreenshot={handleLoadTransactionScreenshot}
             onVerifyTransaction={handleAdminVerifyTransaction}
             onInviteMember={handleAdminInviteMember}
             onGrantBonus={handleAdminGrantBonus}

@@ -119,7 +119,7 @@ async function compressScreenshotToDataUrl(file: File): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
-      const maxDim = 1000;
+      const maxDim = 760;
       const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
       const targetW = Math.max(1, Math.round(img.width * scale));
       const targetH = Math.max(1, Math.round(img.height * scale));
@@ -138,7 +138,7 @@ async function compressScreenshotToDataUrl(file: File): Promise<string> {
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, targetW, targetH);
       ctx.drawImage(img, 0, 0, targetW, targetH);
-      const compressed = canvas.toDataURL('image/jpeg', 0.82);
+      const compressed = canvas.toDataURL('image/jpeg', 0.68);
       if (!SAFE_DATA_URL_REGEX.test(compressed) || compressed.length > 2_400_000) {
         reject(new Error('Screenshot could not be compressed safely. Try a smaller image.'));
         return;

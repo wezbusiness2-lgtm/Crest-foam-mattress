@@ -41,6 +41,7 @@ interface ServerTransaction {
   submittedTxId?: string;
   submittedPhone?: string;
   submittedScreenshot?: string;
+  hasScreenshot?: boolean;
   withdrawDateKey?: string;
   depositDeducted?: number;
 }
@@ -84,6 +85,7 @@ interface InvestorAccount {
   referredByAccountId?: string;
   createdAt: string;
   registeredAtMs?: number;
+  updatedAtMs?: number;
   activeInvestments: ServerInvestment[];
   referrals: ServerReferral[];
   transactions: ServerTransaction[];
@@ -112,7 +114,15 @@ interface AuthenticatedRequest extends Request {
 }
 
 const PORT = Number(process.env.PORT) || 3000;
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+let runtimeSessionSecret = process.env.SESSION_SECRET?.trim() || '';
+function getEffectiveSessionSecret(): string {
+  const envSecret = process.env.SESSION_SECRET?.trim();
+  if (envSecret) return envSecret;
+  if (!runtimeSessionSecret) {
+    runtimeSessionSecret = crypto.randomBytes(32).toString('hex');
+  }
+  return runtimeSessionSecret;
+}
 function resolveObPayBaseUrl(raw?: string): string {
   const cleaned = (raw || '').trim().replace(/\/+$/, '');
   if (!cleaned) return 'https://obpay.online/api/public/v1';
@@ -131,8 +141,13 @@ const OBPAY_BASE_URL = resolveObPayBaseUrl(process.env.OBPAY_BASE_URL);
 const accountsById = new Map<string, InvestorAccount>();
 const accountIdByPhone = new Map<string, string>();
 const pendingPayments = new Map<string, PendingPayment>();
+const screenshotsByTxId = new Map<string, string>();
+const deletedAccountIds = new Set<string>();
 const passwordResetAttempts = new Map<string, { count: number; windowStartMs: number }>();
 let obPaySubMerchantId = '';
+let storeRevision = 0;
+let localMutationSeq = 0;
+let remoteKvLastError: string | null = null;
 
 const PASSWORD_RESET_WINDOW_MS = 15 * 60 * 1000;
 const PASSWORD_RESET_MAX_ATTEMPTS = 5;
@@ -145,67 +160,300 @@ function getEffectiveSubMerchantId(): string | undefined {
 }
 
 const STORE_KEY = 'crest_foam_store_v1';
+const SHOT_KEY_PREFIX = 'crest_foam_shot_v1:';
 const STORE_FILE_PATH =
   process.env.CREST_STORE_PATH?.trim() ||
   (process.env.VERCEL === '1'
     ? '/tmp/crest-foam-store.json'
     : path.resolve(import.meta.dirname, '.crest-data', 'store.json'));
+const SCREENSHOTS_DIR = path.join(path.dirname(STORE_FILE_PATH), 'screenshots');
 
 interface StorePayload {
   accounts?: InvestorAccount[];
   pendingPayments?: PendingPayment[];
   obPaySubMerchantId?: string;
+  revision?: number;
+  deletedAccountIds?: string[];
+  sessionSecret?: string;
+}
+
+function stripSurroundingQuotes(raw?: string): string {
+  if (!raw) return '';
+  return raw.trim().replace(/^["']+|["']+$/g, '').trim();
 }
 
 function getRemoteKvConfig(): { url: string; token: string } | null {
   const rawUrl =
-    process.env.KV_REST_API_URL?.trim() ||
-    process.env.UPSTASH_REDIS_REST_URL?.trim() ||
-    '';
+    stripSurroundingQuotes(process.env.KV_REST_API_URL) ||
+    stripSurroundingQuotes(process.env.UPSTASH_REDIS_REST_URL);
   const rawToken =
-    process.env.KV_REST_API_TOKEN?.trim() ||
-    process.env.UPSTASH_REDIS_REST_TOKEN?.trim() ||
-    '';
+    stripSurroundingQuotes(process.env.KV_REST_API_TOKEN) ||
+    stripSurroundingQuotes(process.env.UPSTASH_REDIS_REST_TOKEN);
   if (!rawUrl || !rawToken) return null;
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:') return null;
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (parsed.protocol === 'http:' && parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') {
+      return null;
+    }
     return { url: parsed.origin + parsed.pathname.replace(/\/+$/, ''), token: rawToken };
   } catch {
     return null;
   }
 }
 
-function buildStorePayload(): StorePayload {
-  return {
-    accounts: [...accountsById.values()],
-    pendingPayments: [...pendingPayments.values()],
-    obPaySubMerchantId,
-  };
+function touchAccount(acct: InvestorAccount): void {
+  acct.updatedAtMs = Math.max(Date.now(), (acct.updatedAtMs ?? 0) + 1);
 }
 
-function applyStorePayload(parsed: StorePayload, replaceExisting = false): void {
-  if (replaceExisting) {
-    accountsById.clear();
-    accountIdByPhone.clear();
-    pendingPayments.clear();
+function saveScreenshotLocal(txId: string, dataUrl: string): void {
+  if (!/^[a-zA-Z0-9._-]+$/.test(txId)) return;
+  try {
+    fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
+    const filePath = path.join(SCREENSHOTS_DIR, `${txId}.txt`);
+    const tmpPath = `${filePath}.tmp`;
+    fs.writeFileSync(tmpPath, dataUrl, 'utf8');
+    fs.renameSync(tmpPath, filePath);
+  } catch {
+    // Ignore local file errors on read-only environments
   }
-  if (typeof parsed.obPaySubMerchantId === 'string') {
-    obPaySubMerchantId = parsed.obPaySubMerchantId.trim();
+}
+
+function loadScreenshotLocal(txId: string): string | null {
+  if (!/^[a-zA-Z0-9._-]+$/.test(txId)) return null;
+  try {
+    const filePath = path.join(SCREENSHOTS_DIR, `${txId}.txt`);
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8').trim();
+    return raw || null;
+  } catch {
+    return null;
   }
-  if (Array.isArray(parsed.accounts)) {
-    for (const acct of parsed.accounts) {
-      if (!acct || typeof acct.id !== 'string' || typeof acct.phone !== 'string') continue;
-      accountsById.set(acct.id, acct);
-      accountIdByPhone.set(normalizePhoneKey(acct.phone), acct.id);
+}
+
+async function saveScreenshot(txId: string, dataUrl: string): Promise<void> {
+  screenshotsByTxId.set(txId, dataUrl);
+  saveScreenshotLocal(txId, dataUrl);
+  const kv = getRemoteKvConfig();
+  if (!kv) return;
+  try {
+    const resp = await fetch(kv.url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${kv.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(['SET', `${SHOT_KEY_PREFIX}${txId}`, dataUrl]),
+      signal: AbortSignal.timeout(5000),
+    });
+    const json = (await resp.json().catch(() => ({}))) as { error?: string };
+    if (!resp.ok || json.error) {
+      console.error('Failed to persist deposit screenshot to KV:', json.error || resp.status);
+    }
+  } catch (err) {
+    console.error('Error persisting deposit screenshot to KV:', err instanceof Error ? err.message : err);
+  }
+}
+
+async function loadScreenshot(txId: string): Promise<string | null> {
+  if (!/^[a-zA-Z0-9._-]+$/.test(txId)) return null;
+  const cached = screenshotsByTxId.get(txId);
+  if (cached) return cached;
+
+  const local = loadScreenshotLocal(txId);
+  if (local) {
+    screenshotsByTxId.set(txId, local);
+    return local;
+  }
+
+  for (const acct of accountsById.values()) {
+    const tx = acct.transactions.find((t) => t.id === txId);
+    if (tx?.submittedScreenshot) {
+      screenshotsByTxId.set(txId, tx.submittedScreenshot);
+      tx.hasScreenshot = true;
+      return tx.submittedScreenshot;
     }
   }
-  if (Array.isArray(parsed.pendingPayments)) {
-    for (const payment of parsed.pendingPayments) {
-      if (!payment || typeof payment.txRef !== 'string') continue;
-      pendingPayments.set(payment.txRef, payment);
+
+  const kv = getRemoteKvConfig();
+  if (!kv) return null;
+  try {
+    const resp = await fetch(kv.url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${kv.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(['GET', `${SHOT_KEY_PREFIX}${txId}`]),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as { result?: unknown };
+    if (typeof json.result === 'string' && json.result.trim()) {
+      screenshotsByTxId.set(txId, json.result);
+      saveScreenshotLocal(txId, json.result);
+      return json.result;
+    }
+  } catch {
+    // Ignore transient screenshot fetch failures
+  }
+  return null;
+}
+
+function extractLegacyScreenshots(acct: InvestorAccount): void {
+  if (!Array.isArray(acct.transactions)) {
+    acct.transactions = [];
+    return;
+  }
+  for (const tx of acct.transactions) {
+    if (typeof tx.submittedScreenshot === 'string' && tx.submittedScreenshot.trim()) {
+      screenshotsByTxId.set(tx.id, tx.submittedScreenshot);
+      saveScreenshotLocal(tx.id, tx.submittedScreenshot);
+      tx.hasScreenshot = true;
+      delete tx.submittedScreenshot;
     }
   }
+}
+
+function rebuildPhoneIndex(): void {
+  accountIdByPhone.clear();
+  for (const acct of accountsById.values()) {
+    accountIdByPhone.set(normalizePhoneKey(acct.phone), acct.id);
+  }
+}
+
+function buildStorePayload(): StorePayload {
+  const cleanAccounts = [...accountsById.values()].map((acct) => ({
+    ...acct,
+    transactions: acct.transactions.map((tx) => {
+      if (!tx.submittedScreenshot) return tx;
+      const copy = { ...tx, hasScreenshot: true };
+      delete copy.submittedScreenshot;
+      return copy;
+    }),
+  }));
+  const payload: StorePayload = {
+    accounts: cleanAccounts,
+    pendingPayments: [...pendingPayments.values()],
+    obPaySubMerchantId,
+    revision: storeRevision,
+    deletedAccountIds: [...deletedAccountIds].slice(-500),
+  };
+  if (!process.env.SESSION_SECRET?.trim()) {
+    payload.sessionSecret = getEffectiveSessionSecret();
+  }
+  return payload;
+}
+
+function mergeReferralsList(
+  primary: ServerReferral[],
+  secondary: ServerReferral[]
+): ServerReferral[] {
+  const map = new Map<string, ServerReferral>();
+  for (const r of secondary) {
+    const key = r.referredAccountId || r.id;
+    map.set(key, r);
+  }
+  for (const r of primary) {
+    const key = r.referredAccountId || r.id;
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, r);
+    } else {
+      map.set(key, {
+        ...prev,
+        ...r,
+        isActive: Boolean(prev.isActive || r.isActive),
+        commissionEarned: Math.max(prev.commissionEarned ?? 0, r.commissionEarned ?? 0),
+      });
+    }
+  }
+  return [...map.values()];
+}
+
+function pendingStatusRank(status: PendingPayment['status']): number {
+  if (status === 'settled') return 3;
+  if (status === 'failed') return 2;
+  return 1;
+}
+
+function mergeStorePayload(incoming: StorePayload, preferIncomingOnTie: boolean): void {
+  if (Array.isArray(incoming.deletedAccountIds)) {
+    for (const delId of incoming.deletedAccountIds) {
+      if (typeof delId === 'string' && delId && delId !== 'acct-crest-admin') {
+        deletedAccountIds.add(delId);
+        accountsById.delete(delId);
+      }
+    }
+  }
+
+  if (
+    !process.env.SESSION_SECRET?.trim() &&
+    typeof incoming.sessionSecret === 'string' &&
+    incoming.sessionSecret.length >= 32
+  ) {
+    runtimeSessionSecret = incoming.sessionSecret;
+  }
+
+  if (typeof incoming.revision === 'number' && Number.isFinite(incoming.revision)) {
+    storeRevision = Math.max(storeRevision, incoming.revision);
+  }
+
+  if (typeof incoming.obPaySubMerchantId === 'string' && incoming.obPaySubMerchantId.trim()) {
+    if (preferIncomingOnTie || !obPaySubMerchantId) {
+      obPaySubMerchantId = incoming.obPaySubMerchantId.trim();
+    }
+  }
+
+  if (Array.isArray(incoming.accounts)) {
+    for (const incAcct of incoming.accounts) {
+      if (!incAcct || typeof incAcct.id !== 'string' || typeof incAcct.phone !== 'string') continue;
+      if (deletedAccountIds.has(incAcct.id)) continue;
+      extractLegacyScreenshots(incAcct);
+      const existing = accountsById.get(incAcct.id);
+      if (!existing) {
+        accountsById.set(incAcct.id, incAcct);
+        continue;
+      }
+      const incTs = incAcct.updatedAtMs ?? incAcct.registeredAtMs ?? 0;
+      const extTs = existing.updatedAtMs ?? existing.registeredAtMs ?? 0;
+      const chooseIncoming =
+        incTs > extTs || (incTs === extTs && preferIncomingOnTie);
+      const primary = chooseIncoming ? incAcct : existing;
+      const secondary = chooseIncoming ? existing : incAcct;
+      const mergedReferrals = mergeReferralsList(
+        Array.isArray(primary.referrals) ? primary.referrals : [],
+        Array.isArray(secondary.referrals) ? secondary.referrals : []
+      );
+      accountsById.set(incAcct.id, {
+        ...primary,
+        referrals: mergedReferrals,
+        updatedAtMs: Math.max(incTs, extTs),
+      });
+    }
+  }
+
+  if (Array.isArray(incoming.pendingPayments)) {
+    for (const incPay of incoming.pendingPayments) {
+      if (!incPay || typeof incPay.txRef !== 'string') continue;
+      const existing = pendingPayments.get(incPay.txRef);
+      if (!existing) {
+        pendingPayments.set(incPay.txRef, incPay);
+        continue;
+      }
+      const incRank = pendingStatusRank(incPay.status);
+      const extRank = pendingStatusRank(existing.status);
+      const useIncoming =
+        incRank > extRank || (incRank === extRank && preferIncomingOnTie);
+      const winner = useIncoming ? incPay : existing;
+      pendingPayments.set(incPay.txRef, {
+        ...winner,
+        pinConfirmed: Boolean(existing.pinConfirmed || incPay.pinConfirmed),
+      });
+    }
+  }
+
+  rebuildPhoneIndex();
 }
 
 function saveStore(): void {
@@ -227,43 +475,77 @@ function loadStore(): void {
     const raw = fs.readFileSync(STORE_FILE_PATH, 'utf8');
     if (!raw.trim()) return;
     const parsed = JSON.parse(raw) as StorePayload;
-    applyStorePayload(parsed, false);
+    mergeStorePayload(parsed, true);
   } catch {
     // Ignore corrupted store and allow clean seed
   }
 }
 
+async function fetchRemoteStorePayload(
+  kv: { url: string; token: string }
+): Promise<{ ok: boolean; payload: StorePayload | null }> {
+  try {
+    const resp = await fetch(kv.url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${kv.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(['GET', STORE_KEY]),
+      signal: AbortSignal.timeout(5000),
+    });
+    const data = (await resp.json().catch(() => ({}))) as { result?: unknown; error?: string };
+    if (!resp.ok || data.error) {
+      remoteKvLastError = data.error || `Upstash HTTP ${resp.status}`;
+      console.error('Remote KV read failed:', remoteKvLastError);
+      return { ok: false, payload: null };
+    }
+    remoteKvLastError = null;
+    if (typeof data.result === 'string' && data.result.trim()) {
+      const parsed = JSON.parse(data.result) as StorePayload;
+      return { ok: true, payload: parsed };
+    }
+    return { ok: true, payload: null };
+  } catch (err) {
+    remoteKvLastError = err instanceof Error ? err.message : 'Remote KV read error';
+    console.error('Remote KV read error:', remoteKvLastError);
+    return { ok: false, payload: null };
+  }
+}
+
 let inFlightRemoteLoad: Promise<void> | null = null;
+let inFlightRemoteSave: Promise<void> | null = null;
+let remoteSaveChain: Promise<void> = Promise.resolve();
 
 async function ensureStoreSynced(): Promise<void> {
   const kv = getRemoteKvConfig();
   if (!kv) return;
+  if (inFlightRemoteSave) {
+    try {
+      await inFlightRemoteSave;
+    } catch {
+      // Continue to sync
+    }
+  }
   if (inFlightRemoteLoad) {
     await inFlightRemoteLoad;
     return;
   }
+  const seqAtStart = localMutationSeq;
   inFlightRemoteLoad = (async () => {
     try {
-      const resp = await fetch(kv.url, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${kv.token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(['GET', STORE_KEY]),
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!resp.ok) return;
-      const data = (await resp.json()) as { result?: unknown };
-      if (typeof data.result === 'string' && data.result.trim()) {
-        const parsed = JSON.parse(data.result) as StorePayload;
-        applyStorePayload(parsed, true);
+      const remote = await fetchRemoteStorePayload(kv);
+      if (remote.ok && remote.payload) {
+        const preferRemoteOnTie = localMutationSeq === seqAtStart;
+        mergeStorePayload(remote.payload, preferRemoteOnTie);
         saveStore();
-      } else if (data.result === null) {
+      } else if (
+        remote.ok &&
+        remote.payload === null &&
+        (accountsById.size > 0 || pendingPayments.size > 0 || Boolean(obPaySubMerchantId))
+      ) {
         await saveRemoteStore();
       }
-    } catch {
-      // Keep local/in-memory store if remote KV is temporarily unreachable
     } finally {
       inFlightRemoteLoad = null;
     }
@@ -274,18 +556,45 @@ async function ensureStoreSynced(): Promise<void> {
 async function saveRemoteStore(): Promise<void> {
   const kv = getRemoteKvConfig();
   if (!kv) return;
+  const runSave = async () => {
+    try {
+      const remote = await fetchRemoteStorePayload(kv);
+      if (remote.ok && remote.payload) {
+        mergeStorePayload(remote.payload, false);
+        saveStore();
+      }
+      storeRevision += 1;
+      const serialized = JSON.stringify(buildStorePayload());
+      const resp = await fetch(kv.url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${kv.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(['SET', STORE_KEY, serialized]),
+        signal: AbortSignal.timeout(5000),
+      });
+      const json = (await resp.json().catch(() => ({}))) as { error?: string };
+      if (!resp.ok || json.error) {
+        remoteKvLastError = json.error || `Upstash HTTP ${resp.status}`;
+        console.error('Remote KV write failed:', remoteKvLastError);
+        return;
+      }
+      remoteKvLastError = null;
+    } catch (err) {
+      remoteKvLastError = err instanceof Error ? err.message : 'Remote KV write error';
+      console.error('Remote KV write error:', remoteKvLastError);
+    }
+  };
+  const chained = remoteSaveChain.then(runSave, runSave);
+  inFlightRemoteSave = chained;
+  remoteSaveChain = chained.catch(() => {});
   try {
-    await fetch(kv.url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${kv.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(['SET', STORE_KEY, JSON.stringify(buildStorePayload())]),
-      signal: AbortSignal.timeout(5000),
-    });
-  } catch {
-    // Local file fallback remains intact
+    await chained;
+  } finally {
+    if (inFlightRemoteSave === chained) {
+      inFlightRemoteSave = null;
+    }
   }
 }
 
@@ -293,8 +602,23 @@ function nowLabel(): string {
   return new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
 }
 
+function cleanPhoneInput(raw: unknown): string {
+  return typeof raw === 'string' ? raw.replace(/[\s().-]+/g, '').trim() : '';
+}
+
+function isValidPhoneInput(cleanedPhone: string): boolean {
+  return /^(\+?(?:00)?2560?|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone);
+}
+
 function normalizeUgandaMsisdn(raw: string): string | null {
-  const digits = raw.replace(/[\s()-]+/g, '').replace(/^\+/, '');
+  let digits = raw.replace(/[\s().-]+/g, '').replace(/^\+/, '');
+  if (digits.startsWith('00256')) {
+    digits = digits.slice(2);
+  }
+  const zeroAfterCountry = /^2560(7\d{8})$/.exec(digits);
+  if (zeroAfterCountry) {
+    return `256${zeroAfterCountry[1]}`;
+  }
   if (/^07\d{8}$/.test(digits)) {
     return `256${digits.slice(1)}`;
   }
@@ -332,7 +656,10 @@ function signSessionToken(accountId: string): string {
     JSON.stringify({ sub: accountId, ver, iat: Date.now() }),
     'utf8'
   ).toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  const sig = crypto
+    .createHmac('sha256', getEffectiveSessionSecret())
+    .update(payload)
+    .digest('base64url');
   return `${payload}.${sig}`;
 }
 
@@ -341,7 +668,7 @@ function verifySessionToken(token: string): string | null {
   if (parts.length !== 2) return null;
   const [payload, sig] = parts;
   const expectedSig = crypto
-    .createHmac('sha256', SESSION_SECRET)
+    .createHmac('sha256', getEffectiveSessionSecret())
     .update(payload)
     .digest('base64url');
   const sigBuf = Buffer.from(sig, 'utf8');
@@ -367,7 +694,23 @@ function verifySessionToken(token: string): string | null {
 
 function normalizePhoneKey(raw: string): string {
   const msisdn = normalizeUgandaMsisdn(raw);
-  return msisdn ?? raw.replace(/[\s()-]+/g, '').replace(/^\+/, '');
+  return msisdn ?? cleanPhoneInput(raw).replace(/^\+/, '');
+}
+
+function findAccountByPhone(rawPhone: string): InvestorAccount | undefined {
+  const phoneKey = normalizePhoneKey(rawPhone);
+  const directId = accountIdByPhone.get(phoneKey) ?? accountIdByPhone.get(rawPhone);
+  if (directId) {
+    const found = accountsById.get(directId);
+    if (found) return found;
+  }
+  for (const acct of accountsById.values()) {
+    if (normalizePhoneKey(acct.phone) === phoneKey) {
+      accountIdByPhone.set(phoneKey, acct.id);
+      return acct;
+    }
+  }
+  return undefined;
 }
 
 function computeTeamInvestmentTotal(account: InvestorAccount): number {
@@ -656,27 +999,30 @@ function markPendingDepositGatewayReceived(
   _referenceNote: string,
   submittedTxId?: string,
   submittedPhone?: string,
-  submittedScreenshot?: string,
+  hasScreenshot?: boolean,
   gatewayConfirmed = true
-): InvestorAccount | null {
+): { account: InvestorAccount | null; txId: string | null } {
   const account = accountsById.get(pending.accountId);
-  if (!account) return null;
+  if (!account) return { account: null, txId: null };
 
   const existingTx = account.transactions.find((t) => t.txRef === pending.txRef);
+  let targetTxId: string;
   if (existingTx) {
     existingTx.gatewayConfirmed = gatewayConfirmed;
     if (submittedTxId) existingTx.submittedTxId = submittedTxId;
     if (submittedPhone) existingTx.submittedPhone = submittedPhone;
-    if (submittedScreenshot) existingTx.submittedScreenshot = submittedScreenshot;
+    if (hasScreenshot) existingTx.hasScreenshot = true;
     const phonePart = existingTx.submittedPhone || account.phone;
     const refPart = existingTx.submittedTxId || pending.txRef;
     existingTx.label = `Deposit via ${pending.provider} · No: ${phonePart} · TxID: ${refPart}`;
     if (existingTx.verificationState === 'pending') {
       existingTx.status = 'Pending Admin Verification';
     }
+    targetTxId = existingTx.id;
   } else {
+    targetTxId = `tx-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
     account.transactions.unshift({
-      id: `tx-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      id: targetTxId,
       type: 'deposit',
       label: `Deposit via ${pending.provider} · No: ${submittedPhone || account.phone} · TxID: ${submittedTxId || pending.txRef}`,
       amount: pending.amount,
@@ -688,10 +1034,11 @@ function markPendingDepositGatewayReceived(
       gatewayConfirmed,
       submittedTxId: submittedTxId || undefined,
       submittedPhone: submittedPhone || account.phone,
-      submittedScreenshot: submittedScreenshot || undefined,
+      hasScreenshot: Boolean(hasScreenshot),
     });
   }
-  return account;
+  touchAccount(account);
+  return { account, txId: targetTxId };
 }
 
 async function verifyObPayTransaction(
@@ -788,8 +1135,16 @@ export async function createApiApp() {
   );
 
   app.use('/api', async (req: Request, res: Response, next: NextFunction) => {
+    const isMutation =
+      req.method === 'POST' ||
+      req.method === 'PATCH' ||
+      req.method === 'PUT' ||
+      req.method === 'DELETE';
+    if (isMutation) {
+      localMutationSeq += 1;
+    }
     await ensureStoreSynced();
-    if (req.method === 'POST' || req.method === 'PATCH' || req.method === 'PUT' || req.method === 'DELETE') {
+    if (isMutation) {
       let savedViaJson = false;
       const originalJson = res.json.bind(res);
       res.json = ((body?: unknown) => {
@@ -837,14 +1192,14 @@ export async function createApiApp() {
     };
 
     const cleanName = typeof body.name === 'string' ? body.name.trim() : '';
-    const rawPhone = typeof body.phone === 'string' ? body.phone.replace(/\s+/g, '') : '';
+    const rawPhone = cleanPhoneInput(body.phone);
     const password = typeof body.password === 'string' ? body.password : '';
 
     if (cleanName.length < 2 || cleanName.length > 80) {
       res.status(400).json({ error: 'Enter a valid Administrator name (2–80 characters).' });
       return;
     }
-    if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(rawPhone)) {
+    if (!isValidPhoneInput(rawPhone)) {
       res.status(400).json({ error: 'Enter a valid Ugandan phone number (07XXXXXXXX or +2567XXXXXXXX).' });
       return;
     }
@@ -854,12 +1209,13 @@ export async function createApiApp() {
     }
 
     const phoneKey = normalizePhoneKey(rawPhone);
-    if (accountIdByPhone.has(phoneKey)) {
+    if (findAccountByPhone(rawPhone)) {
       res.status(409).json({ error: 'An account with this phone number already exists.' });
       return;
     }
 
     const id = 'acct-crest-admin';
+    const nowMs = Date.now();
     const account: InvestorAccount = {
       id,
       role: 'admin',
@@ -875,7 +1231,8 @@ export async function createApiApp() {
       checkedInToday: false,
       withdrawFrozen: false,
       createdAt: 'System Admin',
-      registeredAtMs: Date.now(),
+      registeredAtMs: nowMs,
+      updatedAtMs: nowMs,
       activeInvestments: [],
       referrals: [],
       transactions: [],
@@ -900,9 +1257,9 @@ export async function createApiApp() {
 
     const mode = body.mode === 'register' ? 'register' : 'login';
 
-    const rawPhone = typeof body.phone === 'string' ? body.phone.replace(/\s+/g, '') : '';
+    const rawPhone = cleanPhoneInput(body.phone);
     const password = typeof body.password === 'string' ? body.password : '';
-    if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(rawPhone)) {
+    if (!isValidPhoneInput(rawPhone)) {
       res.status(400).json({ error: 'Enter a valid Ugandan phone number.' });
       return;
     }
@@ -914,8 +1271,7 @@ export async function createApiApp() {
     const phoneKey = normalizePhoneKey(rawPhone);
 
     if (mode === 'login') {
-      const existingId = accountIdByPhone.get(phoneKey) ?? accountIdByPhone.get(rawPhone);
-      const existing = existingId ? accountsById.get(existingId) : undefined;
+      const existing = findAccountByPhone(rawPhone);
       if (!existing || !verifyPassword(password, existing.passwordHash)) {
         res.status(401).json({ error: 'Invalid phone number or password.' });
         return;
@@ -925,7 +1281,7 @@ export async function createApiApp() {
       return;
     }
 
-    if (accountIdByPhone.has(phoneKey)) {
+    if (findAccountByPhone(rawPhone)) {
       res.status(409).json({ error: 'An account with this phone number already exists.' });
       return;
     }
@@ -965,6 +1321,7 @@ export async function createApiApp() {
     }
 
     const id = `acct-${crypto.randomUUID().slice(0, 8)}`;
+    const nowMs = Date.now();
 
     const account: InvestorAccount = {
       id,
@@ -982,12 +1339,13 @@ export async function createApiApp() {
       withdrawFrozen: false,
       referredByAccountId: referrer.id,
       createdAt: `Today · ${nowLabel()}`,
-      registeredAtMs: Date.now(),
+      registeredAtMs: nowMs,
+      updatedAtMs: nowMs,
       activeInvestments: [],
       referrals: [],
       transactions: [
         {
-          id: `tx-${Date.now()}`,
+          id: `tx-${nowMs}`,
           type: 'bonus',
           label: `Welcome Bonus (Ref: ${refCode})`,
           amount: FUNDING_CONSTANTS.registrationBonus,
@@ -1000,7 +1358,7 @@ export async function createApiApp() {
 
     if (referrer) {
       referrer.referrals.unshift({
-        id: `ref-${Date.now()}`,
+        id: `ref-${nowMs}`,
         name: cleanName,
         level: 1,
         planLevel: 'Registered',
@@ -1009,6 +1367,7 @@ export async function createApiApp() {
         referredAccountId: id,
         isActive: false,
       });
+      touchAccount(referrer);
     }
 
     const token = signSessionToken(account.id);
@@ -1021,11 +1380,11 @@ export async function createApiApp() {
       name?: string;
       newPassword?: string;
     };
-    const rawPhone = typeof body.phone === 'string' ? body.phone.replace(/\s+/g, '') : '';
+    const rawPhone = cleanPhoneInput(body.phone);
     const cleanName = typeof body.name === 'string' ? body.name.trim() : '';
     const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
 
-    if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(rawPhone)) {
+    if (!isValidPhoneInput(rawPhone)) {
       res.status(400).json({ error: 'Enter a valid Ugandan phone number (07XXXXXXXX or +2567XXXXXXXX).' });
       return;
     }
@@ -1052,8 +1411,7 @@ export async function createApiApp() {
       return;
     }
 
-    const existingId = accountIdByPhone.get(phoneKey) ?? accountIdByPhone.get(rawPhone);
-    const account = existingId ? accountsById.get(existingId) : undefined;
+    const account = findAccountByPhone(rawPhone);
 
     if (
       !account ||
@@ -1081,6 +1439,7 @@ export async function createApiApp() {
     passwordResetAttempts.delete(phoneKey);
     account.passwordHash = hashPassword(newPassword);
     account.tokenVersion = (account.tokenVersion ?? 0) + 1;
+    touchAccount(account);
 
     res.json({
       ok: true,
@@ -1088,7 +1447,7 @@ export async function createApiApp() {
     });
   });
 
-  app.get('/api/account', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  app.get('/api/account', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const account = accountsById.get(req.accountId!);
     if (!account) {
       res.status(404).json({ error: 'Account not found.' });
@@ -1097,7 +1456,9 @@ export async function createApiApp() {
     const sprintReset = syncL1SprintWindow(account);
     const unlocked = awardTeamMilestonesIfEligible(account);
     if (sprintReset || unlocked.length > 0) {
+      touchAccount(account);
       saveStore();
+      await saveRemoteStore();
     }
     res.json({ account: serializeAccount(account) });
   });
@@ -1110,13 +1471,22 @@ export async function createApiApp() {
     }
     const body = (req.body ?? {}) as { name?: string; phone?: string };
     const nextName = typeof body.name === 'string' ? body.name.trim() : '';
-    const nextPhone = typeof body.phone === 'string' ? body.phone.trim() : '';
-    if (nextName.length < 2 || nextPhone.length < 9) {
+    const nextPhone = cleanPhoneInput(body.phone);
+    if (nextName.length < 2 || !isValidPhoneInput(nextPhone)) {
       res.status(400).json({ error: 'Provide a valid username and phone number.' });
+      return;
+    }
+    const nextPhoneKey = normalizePhoneKey(nextPhone);
+    const existingOwner = findAccountByPhone(nextPhone);
+    if (existingOwner && existingOwner.id !== account.id) {
+      res.status(409).json({ error: 'Another account already uses this phone number.' });
       return;
     }
     account.name = nextName;
     account.phone = nextPhone;
+    rebuildPhoneIndex();
+    accountIdByPhone.set(nextPhoneKey, account.id);
+    touchAccount(account);
     res.json({ account: serializeAccount(account) });
   });
 
@@ -1149,6 +1519,7 @@ export async function createApiApp() {
 
     account.passwordHash = hashPassword(newPassword);
     account.tokenVersion = (account.tokenVersion ?? 0) + 1;
+    touchAccount(account);
     const token = signSessionToken(account.id);
 
     res.json({
@@ -1207,6 +1578,7 @@ export async function createApiApp() {
       phone: normalizedPhone,
       boundAt: `Today · ${nowLabel()}`,
     };
+    touchAccount(account);
 
     res.json({
       account: serializeAccount(account),
@@ -1239,6 +1611,7 @@ export async function createApiApp() {
       status: 'Credited Automatically',
       verificationState: 'verified',
     });
+    touchAccount(account);
     res.json({
       account: serializeAccount(account),
       message: 'Daily check-in (+300 UGX) credited automatically.',
@@ -1337,8 +1710,10 @@ export async function createApiApp() {
         recordActiveL1SprintForSponsor(sponsor, account.id);
       }
       awardTeamMilestonesIfEligible(sponsor);
+      touchAccount(sponsor);
       sponsorId = sponsor.referredByAccountId;
     }
+    touchAccount(account);
 
     res.json({ account: serializeAccount(account), plan });
   });
@@ -1373,6 +1748,7 @@ export async function createApiApp() {
       verificationState: 'verified',
       investmentId: target.id,
     });
+    touchAccount(account);
     res.json({
       account: serializeAccount(account),
       collected: target.plan.dailyIncome,
@@ -1705,6 +2081,7 @@ export async function createApiApp() {
           submittedTxId,
           submittedPhone: customerPhone,
         });
+        touchAccount(account);
 
         res.json({
           txRef,
@@ -1759,6 +2136,7 @@ export async function createApiApp() {
       submittedTxId,
       submittedPhone: customerPhone,
     });
+    touchAccount(account);
 
     res.json({
       txRef,
@@ -1821,6 +2199,7 @@ export async function createApiApp() {
         txRecord.gatewayConfirmed = true;
         txRecord.status = 'PIN Confirmed · Submit Step 2 Proof';
       }
+      touchAccount(account);
       res.json({
         confirmed: true,
         txRef: pending.txRef,
@@ -1844,6 +2223,7 @@ export async function createApiApp() {
     if (txRecord) {
       txRecord.status = 'PIN Confirmed · Submit Step 2 Proof';
     }
+    touchAccount(account);
     res.json({
       confirmed: true,
       txRef: pending.txRef,
@@ -1905,7 +2285,7 @@ export async function createApiApp() {
       return;
     }
 
-    const rawPhone = typeof body.payerPhone === 'string' ? body.payerPhone.trim() : '';
+    const rawPhone = cleanPhoneInput(body.payerPhone);
     const normalizedPhone = rawPhone ? normalizeUgandaMsisdn(rawPhone) : null;
     if (!rawPhone || (pending.provider !== 'Card / Bank' && !normalizedPhone) || (pending.provider === 'Card / Bank' && rawPhone.length < 6)) {
       res.status(400).json({
@@ -1913,7 +2293,7 @@ export async function createApiApp() {
       });
       return;
     }
-    const cleanPhone = normalizedPhone || rawPhone.replace(/\s+/g, '');
+    const cleanPhone = normalizedPhone || rawPhone;
 
     const cleanScreenshot = sanitizeScreenshotDataUrl(body.screenshotDataUrl);
     if (!cleanScreenshot) {
@@ -1932,14 +2312,18 @@ export async function createApiApp() {
       gatewayConfirmed = gatewayResult.verified;
     }
 
-    const updated = markPendingDepositGatewayReceived(
+    const { account: updated, txId } = markPendingDepositGatewayReceived(
       pending,
       rawTxId,
       rawTxId,
       cleanPhone,
-      cleanScreenshot,
+      true,
       gatewayConfirmed
     );
+
+    if (txId) {
+      await saveScreenshot(txId, cleanScreenshot);
+    }
 
     res.json({
       pendingAdminVerification: true,
@@ -2118,6 +2502,7 @@ export async function createApiApp() {
       withdrawDateKey: todayKey,
       depositDeducted,
     });
+    touchAccount(account);
 
     res.json({
       account: serializeAccount(account),
@@ -2152,7 +2537,7 @@ export async function createApiApp() {
       channel?: string;
       submittedTxId?: string;
       submittedPhone?: string;
-      submittedScreenshot?: string;
+      hasScreenshot?: boolean;
       timestamp: string;
       status: string;
       verificationState: 'pending' | 'verified' | 'rejected';
@@ -2192,7 +2577,9 @@ export async function createApiApp() {
           channel: tx.channel,
           submittedTxId: tx.type === 'withdraw' ? undefined : tx.submittedTxId || tx.txRef,
           submittedPhone: tx.submittedPhone || tx.payoutPhone || inv.phone,
-          submittedScreenshot: tx.submittedScreenshot,
+          hasScreenshot: Boolean(
+            tx.hasScreenshot || tx.submittedScreenshot || screenshotsByTxId.has(tx.id)
+          ),
           timestamp: tx.timestamp,
           status: tx.status || 'Verified by Admin',
           verificationState: tx.verificationState ?? 'verified',
@@ -2267,7 +2654,9 @@ export async function createApiApp() {
           channel: tx.channel,
           submittedTxId: tx.type === 'withdraw' ? undefined : tx.submittedTxId || tx.txRef,
           submittedPhone: tx.submittedPhone || tx.payoutPhone || adminAccount.phone,
-          submittedScreenshot: tx.submittedScreenshot,
+          hasScreenshot: Boolean(
+            tx.hasScreenshot || tx.submittedScreenshot || screenshotsByTxId.has(tx.id)
+          ),
           timestamp: tx.timestamp,
           status: tx.status || 'Verified by Admin',
           verificationState: tx.verificationState ?? 'verified',
@@ -2312,12 +2701,36 @@ export async function createApiApp() {
           ? 'admin'
           : 'none',
       },
+      persistenceStatus: {
+        configured: Boolean(getRemoteKvConfig()),
+        vercel: process.env.VERCEL === '1',
+        lastError: remoteKvLastError,
+      },
     };
   }
 
   app.get('/api/admin/overview', requireAuth, requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
     res.json(computeAdminSummary());
   });
+
+  app.get(
+    '/api/admin/transactions/:txId/screenshot',
+    requireAuth,
+    requireAdmin,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const txId = String(req.params.txId || '').trim();
+      if (!/^[a-zA-Z0-9._-]+$/.test(txId)) {
+        res.status(400).json({ error: 'Invalid transaction ID.' });
+        return;
+      }
+      const screenshot = await loadScreenshot(txId);
+      if (!screenshot) {
+        res.status(404).json({ error: 'Screenshot not found for this deposit.' });
+        return;
+      }
+      res.json({ screenshot });
+    }
+  );
 
   app.post('/api/admin/obpay-config', requireAuth, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
     const body = (req.body ?? {}) as { subMerchantId?: string };
@@ -2524,6 +2937,7 @@ export async function createApiApp() {
           targetTx.status = 'Verified by Admin';
           targetTx.verifiedAt = verifiedTime;
         }
+        touchAccount(targetAccount);
 
         res.json({
           ...computeAdminSummary(),
@@ -2571,6 +2985,7 @@ export async function createApiApp() {
       }
       targetTx.verificationState = 'rejected';
       targetTx.verifiedAt = verifiedTime;
+      touchAccount(targetAccount);
 
       res.json({
         ...computeAdminSummary(),
@@ -2596,15 +3011,14 @@ export async function createApiApp() {
         password?: string;
       };
       const cleanName = typeof body.name === 'string' ? body.name.trim() : '';
-      const rawPhone = typeof body.phone === 'string' ? body.phone.trim() : '';
+      const cleanedPhone = cleanPhoneInput(body.phone);
       const password = typeof body.password === 'string' ? body.password : '';
 
       if (cleanName.length < 2 || cleanName.length > 80) {
         res.status(400).json({ error: 'Enter a valid member username (2–80 characters).' });
         return;
       }
-      const cleanedPhone = rawPhone.replace(/\s+/g, '');
-      if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone)) {
+      if (!isValidPhoneInput(cleanedPhone)) {
         res.status(400).json({ error: 'Enter a valid Ugandan phone number (07XXXXXXXX or +2567XXXXXXXX).' });
         return;
       }
@@ -2613,13 +3027,14 @@ export async function createApiApp() {
         return;
       }
 
-      const phoneKey = normalizePhoneKey(rawPhone);
-      if (accountIdByPhone.has(phoneKey)) {
+      const phoneKey = normalizePhoneKey(cleanedPhone);
+      if (findAccountByPhone(cleanedPhone)) {
         res.status(409).json({ error: 'An account with this phone number already exists.' });
         return;
       }
 
       const id = `acct-${crypto.randomUUID().slice(0, 8)}`;
+      const nowMs = Date.now();
       const account: InvestorAccount = {
         id,
         role: 'investor',
@@ -2636,12 +3051,13 @@ export async function createApiApp() {
         withdrawFrozen: false,
         referredByAccountId: admin.id,
         createdAt: `Today · ${nowLabel()}`,
-        registeredAtMs: Date.now(),
+        registeredAtMs: nowMs,
+        updatedAtMs: nowMs,
         activeInvestments: [],
         referrals: [],
         transactions: [
           {
-            id: `tx-${Date.now()}`,
+            id: `tx-${nowMs}`,
             type: 'bonus',
             label: `Welcome Bonus (Invited by Admin · ${admin.inviteCode})`,
             amount: FUNDING_CONSTANTS.registrationBonus,
@@ -2654,7 +3070,7 @@ export async function createApiApp() {
       accountIdByPhone.set(phoneKey, id);
 
       admin.referrals.unshift({
-        id: `ref-${Date.now()}`,
+        id: `ref-${nowMs}`,
         name: cleanName,
         level: 1,
         planLevel: 'Invited · Registered',
@@ -2663,6 +3079,7 @@ export async function createApiApp() {
         referredAccountId: id,
         isActive: false,
       });
+      touchAccount(admin);
 
       res.status(201).json({
         ...computeAdminSummary(),
@@ -2713,6 +3130,7 @@ export async function createApiApp() {
         amount,
         timestamp: `Today · ${nowLabel()}`,
       });
+      touchAccount(target);
       res.json({ ...computeAdminSummary(), message: `Granted ${formatUGX(amount)} bonus to ${target.name}.` });
     }
   );
@@ -2747,13 +3165,15 @@ export async function createApiApp() {
         amount: 0,
         timestamp: `Today · ${nowLabel()}`,
       });
+      touchAccount(target);
 
       if (target.referredByAccountId) {
         const sponsor = accountsById.get(target.referredByAccountId);
         const refEntry = sponsor?.referrals.find((r) => r.referredAccountId === target.id);
-        if (refEntry) {
+        if (sponsor && refEntry) {
           refEntry.isActive = true;
           refEntry.planLevel = `${plan.level} (Free)`;
+          touchAccount(sponsor);
         }
       }
 
@@ -2788,6 +3208,7 @@ export async function createApiApp() {
         amount: 0,
         timestamp: `Today · ${nowLabel()}`,
       });
+      touchAccount(target);
       res.json({
         ...computeAdminSummary(),
         message: `Removed ${removed.plan.level} from ${target.name}.`,
@@ -2807,6 +3228,7 @@ export async function createApiApp() {
       }
       const body = (req.body ?? {}) as { frozen?: boolean };
       target.withdrawFrozen = Boolean(body.frozen);
+      touchAccount(target);
       res.json({
         ...computeAdminSummary(),
         message: target.withdrawFrozen
@@ -2830,12 +3252,12 @@ export async function createApiApp() {
         res.status(400).json({ error: 'Administrator account cannot be deleted.' });
         return;
       }
-      accountsById.delete(target.id);
-      for (const [key, acctId] of accountIdByPhone.entries()) {
-        if (acctId === target.id) {
-          accountIdByPhone.delete(key);
-        }
+      deletedAccountIds.add(target.id);
+      for (const tx of target.transactions) {
+        screenshotsByTxId.delete(tx.id);
       }
+      accountsById.delete(target.id);
+      rebuildPhoneIndex();
       res.json({
         ...computeAdminSummary(),
         message: `Deleted investor account ${target.name}.`,

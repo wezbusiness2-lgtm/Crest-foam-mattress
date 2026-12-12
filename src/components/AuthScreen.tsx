@@ -86,8 +86,8 @@ export function AuthScreen({
     e.preventDefault();
     setResetNotice('');
 
-    const cleanedPhone = phone.replace(/\s+/g, '');
-    if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone)) {
+    const cleanedPhone = phone.replace(/[\s().-]+/g, '').trim();
+    if (!/^(\+?(?:00)?2560?|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone)) {
       setError('Enter a valid Ugandan phone number (07XXXXXXXX or +2567XXXXXXXX).');
       return;
     }
@@ -162,10 +162,10 @@ export function AuthScreen({
     setError('');
     setResetNotice('');
 
-    const cleanedPhone = phone.replace(/\s+/g, '');
+    const cleanedPhone = phone.replace(/[\s().-]+/g, '').trim();
     const cleanedName = resetName.trim();
 
-    if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone)) {
+    if (!/^(\+?(?:00)?2560?|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone)) {
       setError('Enter your registered Ugandan phone number (07XXXXXXXX or +2567XXXXXXXX).');
       return;
     }
@@ -282,6 +282,8 @@ export function AuthScreen({
                   <UgandaPhonePrefix />
                   <input
                     type="tel"
+                    name="phone"
+                    autoComplete="tel-national"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="7XXXXXXXX or 07XXXXXXXX"
@@ -297,6 +299,8 @@ export function AuthScreen({
                   />
                   <input
                     type="text"
+                    name="username"
+                    autoComplete="username"
                     value={resetName}
                     onChange={(e) => setResetName(e.target.value)}
                     placeholder="Registered Username (e.g., SarahN)"
@@ -312,6 +316,8 @@ export function AuthScreen({
                   />
                   <input
                     type={showResetPassword ? 'text' : 'password'}
+                    name="new-password"
+                    autoComplete="new-password"
                     value={resetNewPassword}
                     onChange={(e) => setResetNewPassword(e.target.value)}
                     placeholder="New Password (min 6 characters)"
@@ -339,6 +345,8 @@ export function AuthScreen({
                   />
                   <input
                     type={showResetPassword ? 'text' : 'password'}
+                    name="confirm-new-password"
+                    autoComplete="new-password"
                     value={resetConfirmPassword}
                     onChange={(e) => setResetConfirmPassword(e.target.value)}
                     placeholder="Confirm New Password"
@@ -417,6 +425,8 @@ export function AuthScreen({
                     />
                     <input
                       type="text"
+                      name="username"
+                      autoComplete="username"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       placeholder={
@@ -434,6 +444,8 @@ export function AuthScreen({
                   <UgandaPhonePrefix />
                   <input
                     type="tel"
+                    name="phone"
+                    autoComplete="tel-national"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="7XXXXXXXX or 07XXXXXXXX"
@@ -449,6 +461,8 @@ export function AuthScreen({
                   />
                   <input
                     type={showPassword ? 'text' : 'password'}
+                    name="password"
+                    autoComplete={effectiveMode === 'login' ? 'current-password' : 'new-password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={
@@ -480,6 +494,8 @@ export function AuthScreen({
                       />
                       <input
                         type={showPassword ? 'text' : 'password'}
+                        name="confirm-password"
+                        autoComplete="new-password"
                         value={confirmPassword}
                         onChange={(e) => setConfirmPassword(e.target.value)}
                         placeholder="Confirm Admin Password"
@@ -502,6 +518,8 @@ export function AuthScreen({
                       />
                       <input
                         type="text"
+                        name="referralCode"
+                        autoComplete="off"
                         required
                         value={referralCode}
                         onChange={(e) => setReferralCode(e.target.value.toUpperCase().replace(/\s+/g, ''))}

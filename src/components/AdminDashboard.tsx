@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownToLine,
   ArrowUpFromLine,
   Check,
@@ -56,6 +57,7 @@ export interface AdminTransactionRecord {
   submittedTxId?: string;
   submittedPhone?: string;
   submittedScreenshot?: string;
+  hasScreenshot?: boolean;
   timestamp: string;
   status: string;
   verificationState: 'pending' | 'verified' | 'rejected';
@@ -98,6 +100,12 @@ export interface ObPayAdminConfig {
   source: 'env' | 'admin' | 'none';
 }
 
+export interface AdminPersistenceStatus {
+  configured: boolean;
+  vercel: boolean;
+  lastError: string | null;
+}
+
 interface AdminDashboardProps {
   metrics: AdminMetrics;
   investors: AdminInvestorRecord[];
@@ -106,10 +114,12 @@ interface AdminDashboardProps {
   adminReferrals: ReferralMember[];
   adminReferralEarnings: number;
   obpayConfig?: ObPayAdminConfig;
+  persistenceStatus?: AdminPersistenceStatus;
   loading: boolean;
   onRefresh: () => Promise<void>;
   onSaveObPayConfig: (subMerchantId: string) => Promise<void>;
   onDetectObPayConfig: () => Promise<void>;
+  onLoadTransactionScreenshot?: (txId: string) => Promise<string | null>;
   onVerifyTransaction: (
     txId: string,
     action: 'approve' | 'reject',
@@ -139,10 +149,12 @@ export function AdminDashboard({
   adminReferrals,
   adminReferralEarnings,
   obpayConfig,
+  persistenceStatus,
   loading,
   onRefresh,
   onSaveObPayConfig,
   onDetectObPayConfig,
+  onLoadTransactionScreenshot,
   onVerifyTransaction,
   onInviteMember,
   onGrantBonus,
@@ -168,6 +180,7 @@ export function AdminDashboard({
   const [inviteError, setInviteError] = useState('');
   const [lastInvitedMember, setLastInvitedMember] = useState<InvitedMemberResult | null>(null);
   const [previewTx, setPreviewTx] = useState<AdminTransactionRecord | null>(null);
+  const [loadingShotId, setLoadingShotId] = useState<string | null>(null);
   const [subMerchantInput, setSubMerchantInput] = useState(obpayConfig?.subMerchantId ?? '');
 
   React.useEffect(() => {
@@ -207,12 +220,12 @@ export function AdminDashboard({
     setLastInvitedMember(null);
 
     const cleanName = inviteName.trim();
-    const cleanedPhone = invitePhone.replace(/\s+/g, '');
+    const cleanedPhone = invitePhone.replace(/[\s().-]+/g, '').trim();
     if (cleanName.length < 2) {
       setInviteError('Enter the member username (at least 2 characters).');
       return;
     }
-    if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone)) {
+    if (!/^(\+?(?:00)?2560?|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone)) {
       setInviteError('Enter a valid Ugandan phone number (07XXXXXXXX or +2567XXXXXXXX).');
       return;
     }
@@ -277,8 +290,49 @@ export function AdminDashboard({
     }
   };
 
+  const handleOpenScreenshot = async (tx: AdminTransactionRecord) => {
+    if (isSafeScreenshotUrl(tx.submittedScreenshot)) {
+      setPreviewTx(tx);
+      return;
+    }
+    if (!tx.hasScreenshot || !onLoadTransactionScreenshot) return;
+    setLoadingShotId(tx.id);
+    try {
+      const shot = await onLoadTransactionScreenshot(tx.id);
+      if (shot && isSafeScreenshotUrl(shot)) {
+        setPreviewTx({ ...tx, submittedScreenshot: shot });
+      }
+    } finally {
+      setLoadingShotId((current) => (current === tx.id ? null : current));
+    }
+  };
+
+  const showPersistenceWarning =
+    Boolean(persistenceStatus?.vercel && !persistenceStatus.configured) ||
+    Boolean(persistenceStatus?.lastError);
+
   return (
     <div className="space-y-6">
+      {showPersistenceWarning && (
+        <div
+          role="alert"
+          className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-bold text-amber-950 shadow-xs"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+          <div>
+            <p className="font-extrabold">
+              {persistenceStatus?.lastError
+                ? `Cloud Database Sync Issue: ${persistenceStatus.lastError}`
+                : 'Cloud Database Not Configured for Multi-Server Hosting'}
+            </p>
+            <p className="mt-0.5 font-medium text-amber-900">
+              {persistenceStatus?.lastError
+                ? 'Verify UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN in your Vercel Environment Variables so registered members never vanish.'
+                : 'Add UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN (and SESSION_SECRET) in Vercel Environment Variables and redeploy so registrations stay synced permanently.'}
+            </p>
+          </div>
+        </div>
+      )}
       {/* Header */}
       <div className="flex flex-col justify-between gap-4 rounded-3xl border border-sky-100 bg-white p-5 shadow-xs sm:flex-row sm:items-center sm:p-6">
         <div>
@@ -643,15 +697,16 @@ export function AdminDashboard({
                                 OBPay Confirmed
                               </span>
                             )}
-                            {isSafeScreenshotUrl(tx.submittedScreenshot) && (
+                            {(isSafeScreenshotUrl(tx.submittedScreenshot) || tx.hasScreenshot) && (
                               <div className="mt-1.5 flex items-center gap-2">
                                 <button
                                   type="button"
-                                  onClick={() => setPreviewTx(tx)}
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1 font-sans text-[11px] font-extrabold text-sky-800 hover:bg-sky-100 cursor-pointer"
+                                  disabled={loadingShotId === tx.id}
+                                  onClick={() => void handleOpenScreenshot(tx)}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1 font-sans text-[11px] font-extrabold text-sky-800 hover:bg-sky-100 disabled:opacity-60 cursor-pointer"
                                 >
                                   <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                                  View Screenshot
+                                  {loadingShotId === tx.id ? 'Loading...' : 'View Screenshot'}
                                 </button>
                               </div>
                             )}
