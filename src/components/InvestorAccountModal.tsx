@@ -552,7 +552,7 @@ export function InvestorAccountModal({
                       htmlFor="wallet-withdraw-amount"
                       className="block text-xs font-medium text-slate-700"
                     >
-                      Withdrawal Amount (Minimum 3,000 UGX · 16% Fee · Max 2/day · Auto 9:00 AM – 9:00 PM)
+                      Withdrawal Amount (Minimum 3,000 UGX · 16% Fee · Max 2/day · 9:00 AM – 9:00 PM)
                     </label>
                     <input
                       id="wallet-withdraw-amount"
@@ -581,7 +581,7 @@ export function InvestorAccountModal({
                     type="submit"
                     className="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 cursor-pointer"
                   >
-                    Withdraw Automatically
+                    Request Manual Withdrawal
                   </button>
                 </form>
               )}

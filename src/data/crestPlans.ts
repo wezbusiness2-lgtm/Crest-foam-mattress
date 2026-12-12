@@ -105,7 +105,7 @@ export const CORE_FUNDING_RULES: CoreFundingRule[] = [
     id: 'minimum-withdrawal',
     label: 'Minimum Withdrawal',
     value: '3,000 UGX',
-    detail: 'Automatic payout for accounts with an active mattress plan (up to 2 withdrawals per day) during 9:00 AM – 9:00 PM EAT.',
+    detail: 'Manual payout reviewed and approved by Admin for accounts with an active mattress plan (up to 2 withdrawals per day) during 9:00 AM – 9:00 PM EAT.',
   },
   {
     id: 'daily-withdrawal-limit',
@@ -117,7 +117,7 @@ export const CORE_FUNDING_RULES: CoreFundingRule[] = [
     id: 'withdrawal-window',
     label: 'Withdrawal Hours',
     value: '9:00 AM – 9:00 PM',
-    detail: 'Eligible withdrawals settle automatically to your bound Mobile Money account during 9:00 AM – 9:00 PM EAT.',
+    detail: 'Withdrawal requests are submitted during 9:00 AM – 9:00 PM EAT and paid manually to your bound Mobile Money account after Admin review.',
   },
   {
     id: 'withdrawal-fee',

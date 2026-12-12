@@ -527,7 +527,7 @@ export function TransactionModal({
       if (!isWithinWithdrawalWindow()) {
         setStatus({
           kind: 'error',
-          text: 'Automatic withdrawals are only available during designated hours (9:00 AM – 9:00 PM EAT).',
+          text: 'Withdrawal requests are accepted during designated hours (9:00 AM – 9:00 PM EAT).',
         });
         return;
       }
@@ -917,42 +917,22 @@ export function TransactionModal({
             </button>
           </form>
         ) : submittedRequest ? (
-          <div
-            className={`mt-4 space-y-3.5 rounded-2xl border p-4 ${
-              submittedRequest.kind === 'withdraw'
-                ? 'border-emerald-300 bg-emerald-50/80'
-                : 'border-amber-300 bg-amber-50/80'
-            }`}
-          >
+          <div className="mt-4 space-y-3.5 rounded-2xl border border-amber-300 bg-amber-50/80 p-4">
             <div className="flex items-center justify-between gap-2 text-sm">
-              <span
-                className={`inline-flex items-center gap-1.5 font-extrabold ${
-                  submittedRequest.kind === 'withdraw' ? 'text-emerald-950' : 'text-amber-950'
-                }`}
-              >
-                {submittedRequest.kind === 'withdraw' ? (
-                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
-                ) : (
-                  <Clock className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
-                )}
-                {submittedRequest.kind === 'withdraw'
-                  ? 'Automatic Withdrawal Complete'
-                  : 'Pending Admin Approval'}
+              <span className="inline-flex items-center gap-1.5 font-extrabold text-amber-950">
+                <Clock className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                Pending Admin Approval
               </span>
               <span className="font-mono text-base font-extrabold text-slate-900 tabular-nums">
                 {formatUGX(submittedRequest.amount)}
               </span>
             </div>
 
-            <div
-              className={`space-y-1.5 rounded-xl border bg-white p-3.5 text-sm ${
-                submittedRequest.kind === 'withdraw' ? 'border-emerald-200' : 'border-amber-200'
-              }`}
-            >
+            <div className="space-y-1.5 rounded-xl border border-amber-200 bg-white p-3.5 text-sm">
               <p className="font-extrabold text-slate-900">
                 {submittedRequest.kind === 'deposit'
                   ? 'Deposit Proof Submitted'
-                  : 'Automatic Payout Sent'}{' '}
+                  : 'Manual Withdrawal Submitted'}{' '}
                 · {submittedRequest.channel}
               </p>
               {submittedRequest.accountName && (
@@ -989,7 +969,7 @@ export function TransactionModal({
               <p className="pt-1 text-xs font-bold text-slate-600">
                 {submittedRequest.kind === 'deposit'
                   ? 'Admin is reviewing your Transaction ID, phone number, and screenshot. Your wallet balance updates once approved.'
-                  : 'Your account met all withdrawal rules within designated hours (9:00 AM – 9:00 PM EAT). Payout processed automatically to your bound Mobile Money account.'}
+                  : 'Admin is reviewing your withdrawal request. Your net payout will be sent manually to your bound Mobile Money account once approved.'}
               </p>
             </div>
 
@@ -1233,7 +1213,7 @@ export function TransactionModal({
                 </div>
                 <div className="flex justify-between text-slate-700">
                   <span className="font-bold">Payout Mode</span>
-                  <span className="font-extrabold text-emerald-700">Automatic (Instant)</span>
+                  <span className="font-extrabold text-amber-800">Manual (Admin Review &amp; Approval)</span>
                 </div>
                 <div className="flex justify-between text-slate-700">
                   <span className="font-bold">Withdrawal Fee (16%)</span>
@@ -1252,7 +1232,7 @@ export function TransactionModal({
                 )}
                 {!isWithinWithdrawalWindow() && !withdrawFrozen && (
                   <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">
-                    Outside designated hours. Automatic withdrawals run daily from 9:00 AM – 9:00 PM EAT.
+                    Outside designated hours. Withdrawal requests are accepted daily from 9:00 AM – 9:00 PM EAT.
                   </p>
                 )}
                 {dailyWithdrawalsUsed >= dailyWithdrawalsLimit && !withdrawFrozen && (
@@ -1304,7 +1284,7 @@ export function TransactionModal({
               {isSubmitting
                 ? activeMode === 'deposit'
                   ? 'Sending MoMo PIN Prompt...'
-                  : 'Processing Automatic Payout...'
+                  : 'Submitting Withdrawal Request...'
                 : activeMode === 'deposit'
                 ? 'Send MoMo PIN Prompt'
                 : withdrawFrozen
@@ -1315,7 +1295,7 @@ export function TransactionModal({
                 ? 'Withdrawals Open 9:00 AM – 9:00 PM EAT'
                 : dailyWithdrawalsUsed >= dailyWithdrawalsLimit
                 ? `Daily Limit Reached (${dailyWithdrawalsLimit}/${dailyWithdrawalsLimit})`
-                : `Withdraw Automatically to ${boundWithdrawAccount?.provider ?? 'MoMo'}`}
+                : `Request Withdrawal to ${boundWithdrawAccount?.provider ?? 'MoMo'}`}
             </button>
           </form>
         )}

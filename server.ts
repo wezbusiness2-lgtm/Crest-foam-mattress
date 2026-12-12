@@ -42,6 +42,7 @@ interface ServerTransaction {
   submittedPhone?: string;
   submittedScreenshot?: string;
   withdrawDateKey?: string;
+  depositDeducted?: number;
 }
 
 interface ServerReferral {
@@ -2025,97 +2026,8 @@ export async function createApiApp() {
     res.status(200).json({ received: true });
   });
 
-  // Withdrawal Request — Queued for Admin Verification (OBPay payout executes on Admin approval)
-  async function dispatchObPayPayout(params: {
-    req: Request;
-    apiKey: string;
-    payoutPhone: string;
-    fallbackName: string;
-    netAmount: number;
-  }): Promise<
-    | { ok: true; txRef: string }
-    | { ok: false; error: string }
-  > {
-    const { req, apiKey, payoutPhone, fallbackName, netAmount } = params;
-    try {
-      const redirectBase = getSafeRedirectBase(req);
-      let registeredName = fallbackName || 'Crest Investor';
-      try {
-        const verifyNameRes = await fetch(`${OBPAY_BASE_URL}/verify-name`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ phone_number: payoutPhone }),
-          signal: AbortSignal.timeout(15000),
-        });
-        if (verifyNameRes.ok) {
-          const nameJson = (await verifyNameRes.json()) as {
-            data?: { name_found?: boolean; customer_name?: string };
-          };
-          if (nameJson.data?.name_found && nameJson.data.customer_name) {
-            registeredName = nameJson.data.customer_name;
-          }
-        }
-      } catch {
-        // Fallback to bound account name or investor name
-      }
-
-      const payoutRef = `OBP-PAY-${Date.now().toString(36).toUpperCase()}`;
-      const activeSubMerchantId = getEffectiveSubMerchantId();
-      const payoutBody: Record<string, unknown> = {
-        amount: netAmount,
-        currency: 'UGX',
-        phone_number: payoutPhone,
-        customer_name: registeredName,
-        reference: payoutRef,
-        callback_url: `${redirectBase}/api/payments/webhook`,
-        description: 'Crest Foam Automatic Yield Payout',
-      };
-      if (activeSubMerchantId) {
-        payoutBody.sub_merchant_id = activeSubMerchantId;
-      }
-      const payoutRes = await fetch(`${OBPAY_BASE_URL}/payouts`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payoutBody),
-        signal: AbortSignal.timeout(15000),
-      });
-      const payoutText = await payoutRes.text();
-      let payoutData: {
-        success?: boolean;
-        status?: string;
-        message?: string;
-        error?: string;
-        data?: { reference?: string };
-      } = {};
-      try {
-        payoutData = JSON.parse(payoutText);
-      } catch {
-        return { ok: false, error: 'Unexpected response from OBPay payout gateway.' };
-      }
-      const okStatus = (payoutData.status || '').toLowerCase();
-      if (
-        !payoutRes.ok ||
-        payoutData.success === false ||
-        (okStatus && okStatus !== 'success' && okStatus !== 'pending' && okStatus !== 'successful')
-      ) {
-        return {
-          ok: false,
-          error: payoutData.error || payoutData.message || 'OBPay payout transfer failed.',
-        };
-      }
-      return { ok: true, txRef: payoutData.data?.reference || payoutRef };
-    } catch {
-      return { ok: false, error: 'Unable to reach OBPay payout gateway.' };
-    }
-  }
-
-  app.post('/api/payments/payout', requireAuth, requireInvestor, async (req: AuthenticatedRequest, res: Response) => {
+  // Manual Withdrawal Request — Queued for Admin Review & Approval
+  app.post('/api/payments/payout', requireAuth, requireInvestor, (req: AuthenticatedRequest, res: Response) => {
     const account = accountsById.get(req.accountId!);
     if (!account) {
       res.status(404).json({ error: 'Account not found.' });
@@ -2138,7 +2050,7 @@ export async function createApiApp() {
 
     if (!isWithinWithdrawalWindow()) {
       res.status(400).json({
-        error: 'Automatic withdrawals are only available during designated hours (9:00 AM – 9:00 PM EAT).',
+        error: 'Withdrawal requests are accepted during designated hours (9:00 AM – 9:00 PM EAT).',
       });
       return;
     }
@@ -2180,29 +2092,13 @@ export async function createApiApp() {
     const rawPayoutPhone = bound.phone;
     const payoutPhone = normalizeUgandaMsisdn(rawPayoutPhone) || rawPayoutPhone;
     const netAmount = Math.floor(amount * (1 - FUNDING_CONSTANTS.withdrawalFeeRate));
-    const apiKey = process.env.OBPAY_API_KEY?.trim();
+    const payoutTxRef = `WDR-${Date.now().toString(36).toUpperCase()}`;
 
-    let payoutTxRef = `AUTO-PAY-${Date.now().toString(36).toUpperCase()}`;
-    let gatewayConfirmed = false;
-    if (apiKey) {
-      const dispatchResult = await dispatchObPayPayout({
-        req,
-        apiKey,
-        payoutPhone,
-        fallbackName: bound.accountName || account.name || 'Crest Investor',
-        netAmount,
-      });
-      if (!dispatchResult.ok) {
-        res.status(502).json({ error: dispatchResult.error });
-        return;
-      }
-      payoutTxRef = dispatchResult.txRef;
-      gatewayConfirmed = true;
-    }
-
-    const settledTime = `Today · ${nowLabel()}`;
+    const requestedTime = `Today · ${nowLabel()}`;
+    const prevDepositBalance = account.depositBalance;
     account.balance -= amount;
     account.depositBalance = Math.min(account.depositBalance, account.balance);
+    const depositDeducted = Math.max(0, prevDepositBalance - account.depositBalance);
     account.withdrawDateKey = todayKey;
     account.withdrawCountToday = usedToday + 1;
     account.transactions.unshift({
@@ -2210,25 +2106,25 @@ export async function createApiApp() {
       type: 'withdraw',
       label: `Withdraw to ${provider} (${bound.accountName} · ${payoutPhone} · Net ${formatUGX(netAmount)})`,
       amount: -amount,
-      timestamp: settledTime,
+      timestamp: requestedTime,
       channel: provider,
-      status: 'Successful Withdraw',
-      verificationState: 'verified',
-      verifiedAt: settledTime,
+      status: 'Pending Admin Approval',
+      verificationState: 'pending',
       txRef: payoutTxRef,
-      gatewayConfirmed,
+      gatewayConfirmed: false,
       netAmount,
       payoutPhone,
       submittedPhone: payoutPhone,
       withdrawDateKey: todayKey,
+      depositDeducted,
     });
 
     res.json({
       account: serializeAccount(account),
       netAmount,
-      automatic: true,
-      pendingVerification: false,
-      message: `Automatic withdrawal (${account.withdrawCountToday}/${FUNDING_CONSTANTS.maxDailyWithdrawals} today) of ${formatUGX(amount)} (Net ${formatUGX(netAmount)}) processed to your bound ${provider} (${payoutPhone}).`,
+      automatic: false,
+      pendingVerification: true,
+      message: `Manual withdrawal request (${account.withdrawCountToday}/${FUNDING_CONSTANTS.maxDailyWithdrawals} today) of ${formatUGX(amount)} (Net ${formatUGX(netAmount)}) submitted for Admin review.`,
     });
   });
 
@@ -2601,36 +2497,6 @@ export async function createApiApp() {
           targetTx.status = 'Deposit Verified';
           targetTx.verifiedAt = verifiedTime;
         } else if (targetTx.type === 'withdraw') {
-          const apiKey = process.env.OBPAY_API_KEY?.trim();
-          const rawPayoutPhone =
-            targetTx.payoutPhone ||
-            targetAccount.boundWithdrawAccount?.phone ||
-            targetAccount.phone;
-          const payoutPhone = normalizeUgandaMsisdn(rawPayoutPhone) || rawPayoutPhone;
-          const netAmount =
-            typeof targetTx.netAmount === 'number' && targetTx.netAmount > 0
-              ? targetTx.netAmount
-              : Math.floor(Math.abs(targetTx.amount) * (1 - FUNDING_CONSTANTS.withdrawalFeeRate));
-
-          if (apiKey) {
-            const dispatchResult = await dispatchObPayPayout({
-              req,
-              apiKey,
-              payoutPhone,
-              fallbackName:
-                targetAccount.boundWithdrawAccount?.accountName ||
-                targetAccount.name ||
-                'Crest Investor',
-              netAmount,
-            });
-            if (!dispatchResult.ok) {
-              res.status(502).json({ error: dispatchResult.error });
-              return;
-            }
-            targetTx.txRef = dispatchResult.txRef;
-            targetTx.gatewayConfirmed = true;
-          }
-
           targetTx.verificationState = 'verified';
           targetTx.status = 'Successful Withdraw';
           targetTx.verifiedAt = verifiedTime;
@@ -2661,7 +2527,10 @@ export async function createApiApp() {
 
         res.json({
           ...computeAdminSummary(),
-          message: `Verified ${targetTx.type} (${formatUGX(Math.abs(targetTx.amount))}) for ${targetAccount.name}.`,
+          message:
+            targetTx.type === 'withdraw'
+              ? `Approved manual withdrawal (${formatUGX(Math.abs(targetTx.amount))}) for ${targetAccount.name}.`
+              : `Verified ${targetTx.type} (${formatUGX(Math.abs(targetTx.amount))}) for ${targetAccount.name}.`,
         });
         return;
       }
@@ -2669,6 +2538,9 @@ export async function createApiApp() {
       // Handle Rejection safely
       if (targetTx.type === 'withdraw') {
         targetAccount.balance += Math.abs(targetTx.amount);
+        if (typeof targetTx.depositDeducted === 'number' && targetTx.depositDeducted > 0) {
+          targetAccount.depositBalance += targetTx.depositDeducted;
+        }
         syncDailyAccountResets(targetAccount);
         if (
           targetTx.withdrawDateKey === getKampalaDateKey() &&

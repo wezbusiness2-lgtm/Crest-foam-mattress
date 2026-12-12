@@ -491,7 +491,7 @@ export function AdminDashboard({
                 </span>
               </div>
               <p className="text-xs font-bold text-slate-600">
-                Approve or reject investor Deposits (Mobile Money number &amp; Ref). Eligible withdrawals within 9:00 AM – 9:00 PM EAT, check-ins, daily returns, and referral commissions after purchase settle automatically.
+                Review and approve or reject investor Deposits (Mobile Money number &amp; Ref) and Manual Withdrawals (bound Mobile Money payout). Check-ins, daily returns, and referral commissions after purchase settle automatically.
               </p>
             </div>
           </div>
@@ -542,7 +542,7 @@ export function AdminDashboard({
                   : 'No transactions in this filter.'}
               </p>
               <p className="mt-1 text-xs font-bold text-slate-600">
-                Submitted investor deposits and any pending transactions appear here for Admin verification.
+                Submitted investor deposits and manual withdrawal requests appear here for Admin review and approval.
               </p>
             </div>
           ) : (
@@ -622,11 +622,11 @@ export function AdminDashboard({
                               Bound No: {tx.submittedPhone || tx.memberPhone}
                             </p>
                             <p className="mt-0.5 font-sans text-[11px] font-bold text-slate-600">
-                              {tx.channel || 'MoMo'} Bound Account
+                              {tx.channel || 'MoMo'} Bound Account · Manual Payout
                             </p>
-                            {tx.gatewayConfirmed && (
+                            {isSuccessfulWithdraw && (
                               <span className="mt-1 inline-flex items-center gap-1 rounded bg-emerald-100 px-1.5 py-0.5 font-sans text-[10px] font-extrabold text-emerald-800">
-                                OBPay Payout Sent
+                                Approved by Admin
                               </span>
                             )}
                           </>
@@ -714,7 +714,7 @@ export function AdminDashboard({
                               className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-emerald-600 px-3 text-xs font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
                             >
                               <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                              Verify
+                              {tx.type === 'withdraw' ? 'Approve' : 'Verify'}
                             </button>
                             <button
                               type="button"
@@ -1028,8 +1028,8 @@ export function AdminDashboard({
             </p>
             <p className="mt-1 text-xs font-medium text-slate-700">
               {obpayConfig?.gatewayConfigured
-                ? 'Live OBPay Mobile Money PIN prompts and automated payouts are active. Click Test & Auto-Detect above to verify live API status.'
-                : 'Add OBPAY_API_KEY (and optionally OBPAY_SUB_MERCHANT_ID & OBPAY_WEBHOOK_SECRET) in Server Secrets / Vercel Environment Variables to enable live MoMo prompts.'}
+                ? 'Live OBPay Mobile Money PIN prompts are active for deposits. Withdrawals are reviewed and approved manually by Admin.'
+                : 'Add OBPAY_API_KEY (and optionally OBPAY_SUB_MERCHANT_ID & OBPAY_WEBHOOK_SECRET) in Server Secrets / Vercel Environment Variables to enable live MoMo deposit prompts.'}
             </p>
           </div>
         </div>

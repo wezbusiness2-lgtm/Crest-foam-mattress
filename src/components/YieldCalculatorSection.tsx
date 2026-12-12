@@ -471,7 +471,7 @@ export function YieldCalculatorSection({
               </div>
 
               <p className="mt-6 border-t border-slate-800 pt-4 text-xs text-slate-400">
-                Available for accounts with a purchased VIP plan · Automatic payouts within 9:00 AM – 9:00 PM EAT · Max 2 withdrawals/day (min 3,000 UGX).
+                Available for accounts with a purchased VIP plan · Manual payouts approved after Admin review within 9:00 AM – 9:00 PM EAT · Max 2 withdrawals/day (min 3,000 UGX).
               </p>
             </div>
           </div>
