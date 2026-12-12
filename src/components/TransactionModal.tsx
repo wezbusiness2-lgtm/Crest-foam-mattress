@@ -12,13 +12,13 @@ import {
   Link2,
   Lock,
   ShieldCheck,
-  Smartphone,
   Upload,
   UserRound,
   X,
 } from 'lucide-react';
 import { FUNDING_CONSTANTS, formatUGX, isWithinWithdrawalWindow } from '../data/crestPlans';
 import { BoundWithdrawAccount } from './InvestorAccountModal';
+import { UgandaPhonePrefix } from './UgandaPhonePrefix';
 
 export type PaymentChannel = 'MTN MoMo' | 'Airtel Money' | 'Card / Bank';
 
@@ -829,19 +829,16 @@ export function TransactionModal({
               <label htmlFor="step2-phone" className="block text-sm font-extrabold text-slate-800">
                 2. Phone Number Used
               </label>
-              <div className="relative mt-1.5">
-                <Smartphone
-                  className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
-                  aria-hidden="true"
-                />
+              <div className="mt-1.5 flex min-h-[48px] w-full overflow-hidden rounded-xl border border-slate-300 bg-white focus-within:border-sky-600">
+                <UgandaPhonePrefix />
                 <input
                   id="step2-phone"
                   type="tel"
                   required
                   value={step2Phone}
                   onChange={(e) => setStep2Phone(e.target.value)}
-                  placeholder="07XXXXXXXX or +2567XXXXXXXX"
-                  className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-white pr-3.5 pl-10 font-mono text-sm font-bold text-slate-900 focus:border-sky-600 focus:outline-none"
+                  placeholder="7XXXXXXXX or 07XXXXXXXX"
+                  className="min-h-[48px] w-full min-w-0 bg-transparent px-3 font-mono text-sm font-bold text-slate-900 placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 focus:outline-none"
                 />
               </div>
             </div>
@@ -1058,19 +1055,16 @@ export function TransactionModal({
               <label htmlFor="bind-momo-phone" className="block text-sm font-extrabold text-slate-800">
                 {bindProvider} Withdrawal Number
               </label>
-              <div className="relative mt-1.5">
-                <Smartphone
-                  className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
-                  aria-hidden="true"
-                />
+              <div className="mt-1.5 flex min-h-[48px] w-full overflow-hidden rounded-xl border border-slate-300 bg-white focus-within:border-sky-600">
+                <UgandaPhonePrefix />
                 <input
                   id="bind-momo-phone"
                   type="tel"
                   value={bindPhone}
                   onChange={(e) => setBindPhone(e.target.value)}
                   required
-                  placeholder="07XXXXXXXX or +2567XXXXXXXX"
-                  className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-white pr-3.5 pl-10 font-mono text-sm font-bold text-slate-900 focus:border-sky-600 focus:outline-none"
+                  placeholder="7XXXXXXXX or 07XXXXXXXX"
+                  className="min-h-[48px] w-full min-w-0 bg-transparent px-3 font-mono text-sm font-bold text-slate-900 placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 focus:outline-none"
                 />
               </div>
             </div>
@@ -1145,19 +1139,16 @@ export function TransactionModal({
                 >
                   1. {provider} Phone Number
                 </label>
-                <div className="relative mt-1.5">
-                  <Smartphone
-                    className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
-                    aria-hidden="true"
-                  />
+                <div className="mt-1.5 flex min-h-[48px] w-full overflow-hidden rounded-xl border border-slate-300 bg-white focus-within:border-sky-600">
+                  <UgandaPhonePrefix />
                   <input
                     id="deposit-momo-phone"
                     type="tel"
                     required
                     value={payerPhone}
                     onChange={(e) => setPayerPhone(e.target.value)}
-                    placeholder="07XXXXXXXX or +2567XXXXXXXX"
-                    className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-white pr-3.5 pl-10 font-mono text-sm font-bold text-slate-900 focus:border-sky-600 focus:outline-none"
+                    placeholder="7XXXXXXXX or 07XXXXXXXX"
+                    className="min-h-[48px] w-full min-w-0 bg-transparent px-3 font-mono text-sm font-bold text-slate-900 placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 focus:outline-none"
                   />
                 </div>
               </div>

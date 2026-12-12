@@ -72,6 +72,7 @@ interface ServerAccountPayload {
   role?: 'investor' | 'admin';
   name: string;
   phone: string;
+  email?: string;
   inviteCode: string;
   balance: number;
   totalInvested: number;
@@ -121,6 +122,7 @@ export default function App() {
   const [boundWithdrawAccount, setBoundWithdrawAccount] = useState<BoundWithdrawAccount | null>(null);
   const [investorName, setInvestorName] = useState('Crest Investor');
   const [investorPhone, setInvestorPhone] = useState('+256 772 000 111');
+  const [investorEmail, setInvestorEmail] = useState('');
   const [inviteCode, setInviteCode] = useState('');
   const [balance, setBalance] = useState<number>(FUNDING_CONSTANTS.registrationBonus);
   const [totalInvested, setTotalInvested] = useState<number>(0);
@@ -212,6 +214,7 @@ export default function App() {
     setBoundWithdrawAccount(account.boundWithdrawAccount ?? null);
     setInvestorName(account.name);
     setInvestorPhone(account.phone);
+    setInvestorEmail(account.email ?? '');
     setInviteCode(account.inviteCode);
     setBalance(account.balance);
     setTotalInvested(account.totalInvested);
@@ -488,12 +491,14 @@ export default function App() {
     mode,
     name,
     phone,
+    email,
     password,
     referralCode,
   }: {
-    mode: 'demo' | 'login' | 'register';
+    mode: 'login' | 'register';
     name: string;
     phone: string;
+    email?: string;
     password?: string;
     referralCode: string;
   }): Promise<{ ok: boolean; error?: string }> => {
@@ -505,6 +510,7 @@ export default function App() {
           mode,
           name,
           phone,
+          email: email || undefined,
           password: password || '',
           referralCode,
         }),
@@ -773,47 +779,23 @@ export default function App() {
     );
   };
 
-  const handleSimulateReferral = async () => {
-    const res = await apiFetch<{
-      account: ServerAccountPayload;
-      earned: number;
-      sprintBonusAwarded?: boolean;
-      unlockedMilestones?: Array<{ label: string; rewardAmount: number }>;
-      pendingVerification?: boolean;
-    }>('/api/referrals/simulate', { method: 'POST' });
-    if (!res.ok || !res.data) {
-      showToast('error', res.error || 'Could not simulate referral.');
-      return;
-    }
-    applyServerAccount(res.data.account);
-    const unlocked = res.data.unlockedMilestones ?? [];
-    const bonusNotes: string[] = [];
-    if (res.data.sprintBonusAwarded) {
-      bonusNotes.push('5/5 Active L1 24h Bonus (+5,000 UGX)');
-    }
-    if (unlocked.length > 0) {
-      bonusNotes.push(unlocked.map((m) => `${m.label} (${formatUGX(m.rewardAmount)})`).join(', '));
-    }
-    const extraNote = bonusNotes.length > 0 ? ` + Auto-claimed ${bonusNotes.join(' & ')}!` : '';
-    showToast(
-      'success',
-      res.data.pendingVerification
-        ? `L1 referral commission (+${formatUGX(res.data.earned)}) queued for Admin verification.`
-        : `Credited +${formatUGX(res.data.earned)} L1 referral commission (25%).${extraNote}`
-    );
-  };
-
-  const handleUpdateProfile = async (name: string, phone: string) => {
+  const handleUpdateProfile = async (
+    name: string,
+    phone: string,
+    email?: string
+  ): Promise<{ ok: boolean; message?: string }> => {
     const res = await apiFetch<{ account: ServerAccountPayload }>('/api/account/profile', {
       method: 'PATCH',
-      body: JSON.stringify({ name, phone }),
+      body: JSON.stringify({ name, phone, email }),
     });
     if (!res.ok || !res.data) {
-      showToast('error', res.error || 'Failed to update profile.');
-      return;
+      const msg = res.error || 'Failed to update profile.';
+      showToast('error', msg);
+      return { ok: false, message: msg };
     }
     applyServerAccount(res.data.account);
     showToast('success', 'Profile details updated.');
+    return { ok: true, message: 'Personal information updated.' };
   };
 
   const applyAdminResponse = (
@@ -865,6 +847,7 @@ export default function App() {
   const handleAdminInviteMember = async (payload: {
     name: string;
     phone: string;
+    email?: string;
     password: string;
   }): Promise<{ ok: boolean; invitedMember?: InvitedMemberResult; error?: string }> => {
     const res = await apiFetch<{
@@ -993,14 +976,15 @@ export default function App() {
     applyAdminResponse(res, 'Could not query OBPay account details.');
   };
 
-  const handleRequestPasswordReset = async (
-    phone: string
-  ): Promise<{ ok: boolean; message?: string; error?: string }> => {
+  const handleRequestPasswordReset = async (payload: {
+    email: string;
+    phone: string;
+  }): Promise<{ ok: boolean; message?: string; error?: string }> => {
     const res = await apiFetch<{ ok: boolean; message?: string }>(
       '/api/auth/password-reset/request',
       {
         method: 'POST',
-        body: JSON.stringify({ phone }),
+        body: JSON.stringify(payload),
       }
     );
     if (!res.ok || !res.data) {
@@ -1010,6 +994,7 @@ export default function App() {
   };
 
   const handleConfirmPasswordReset = async (payload: {
+    email: string;
     phone: string;
     code: string;
     newPassword: string;
@@ -1127,6 +1112,7 @@ export default function App() {
     setActiveTab('home');
     setWithdrawFrozen(false);
     setBoundWithdrawAccount(null);
+    setInvestorEmail('');
     setAdminMetrics({
       totalMembers: 0,
       totalActiveInvestors: 0,
@@ -1654,7 +1640,6 @@ export default function App() {
             teamInvestmentTotal={teamInvestmentTotal}
             claimedMilestoneIds={claimedMilestoneIds}
             dailyL1Sprint={dailyL1Sprint}
-            onSimulateReferral={handleSimulateReferral}
             onOpenRateSheet={() => setIsRateCardOpen(true)}
             onOpenCalculator={() => setActiveTab('calculator')}
           />
@@ -1724,6 +1709,7 @@ export default function App() {
         onClose={() => setIsProfileOpen(false)}
         investorName={investorName}
         investorPhone={investorPhone}
+        investorEmail={investorEmail}
         balance={balance}
         boundWithdrawAccount={boundWithdrawAccount}
         transactions={transactions}

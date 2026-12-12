@@ -29,10 +29,15 @@ interface ProfileDrawerProps {
   onClose: () => void;
   investorName: string;
   investorPhone: string;
+  investorEmail: string;
   balance: number;
   boundWithdrawAccount: BoundWithdrawAccount | null;
   transactions: WalletTransaction[];
-  onUpdateProfile: (name: string, phone: string) => void;
+  onUpdateProfile: (
+    name: string,
+    phone: string,
+    email: string
+  ) => Promise<{ ok: boolean; message?: string }>;
   onBindWithdrawAccount: (payload: {
     provider: 'MTN MoMo' | 'Airtel Money';
     accountName: string;
@@ -52,6 +57,7 @@ export function ProfileDrawer({
   onClose,
   investorName,
   investorPhone,
+  investorEmail,
   balance,
   boundWithdrawAccount,
   transactions,
@@ -67,6 +73,7 @@ export function ProfileDrawer({
   >('menu');
   const [editName, setEditName] = useState(investorName);
   const [editPhone, setEditPhone] = useState(investorPhone);
+  const [editEmail, setEditEmail] = useState(investorEmail);
   const [bindProvider, setBindProvider] = useState<'MTN MoMo' | 'Airtel Money'>(
     boundWithdrawAccount?.provider ?? 'MTN MoMo'
   );
@@ -81,6 +88,8 @@ export function ProfileDrawer({
   const [confirmPass, setConfirmPass] = useState('');
   const [isUpdatingPass, setIsUpdatingPass] = useState(false);
   const [passError, setPassError] = useState('');
+  const [profileError, setProfileError] = useState('');
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [savedMsg, setSavedMsg] = useState('');
 
   if (!isOpen) return null;
@@ -90,14 +99,31 @@ export function ProfileDrawer({
     setSavedMsg('');
     setBindError('');
     setPassError('');
+    setProfileError('');
     onClose();
   };
 
-  const handleSaveProfile = (e: React.FormEvent) => {
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (editName.trim().length < 2) return;
-    onUpdateProfile(editName.trim(), editPhone.trim());
-    setSavedMsg('Personal information updated.');
+    setSavedMsg('');
+    setProfileError('');
+    if (editName.trim().length < 2) {
+      setProfileError('Username must be at least 2 characters.');
+      return;
+    }
+    const cleanEmail = editEmail.trim().toLowerCase();
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setProfileError('Enter a valid email address.');
+      return;
+    }
+    setIsSavingProfile(true);
+    const res = await onUpdateProfile(editName.trim(), editPhone.trim(), cleanEmail);
+    setIsSavingProfile(false);
+    if (!res.ok) {
+      setProfileError(res.message || 'Could not update personal information.');
+      return;
+    }
+    setSavedMsg(res.message || 'Personal information updated.');
   };
 
   const handleSaveBoundWithdraw = async (e: React.FormEvent) => {
@@ -196,6 +222,7 @@ export function ProfileDrawer({
               </h2>
               <p className="text-xs text-slate-500">
                 {investorName} · {investorPhone}
+                {investorEmail ? ` · ${investorEmail}` : ''}
               </p>
             </div>
           </div>
@@ -217,6 +244,9 @@ export function ProfileDrawer({
               onClick={() => {
                 setEditName(investorName);
                 setEditPhone(investorPhone);
+                setEditEmail(investorEmail);
+                setProfileError('');
+                setSavedMsg('');
                 setSubView('personal');
               }}
               className="flex min-h-[58px] w-full items-center justify-between gap-3 rounded-2xl px-3 py-2.5 text-left transition-colors hover:bg-sky-50/70 cursor-pointer"
@@ -438,6 +468,24 @@ export function ProfileDrawer({
                 className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 font-mono text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
               />
             </div>
+            <div>
+              <label htmlFor="profile-email" className="block text-xs font-medium text-slate-600">
+                Recovery Email Address
+              </label>
+              <input
+                id="profile-email"
+                type="email"
+                value={editEmail}
+                onChange={(e) => setEditEmail(e.target.value)}
+                placeholder="name@gmail.com"
+                className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+              />
+            </div>
+            {profileError && (
+              <p className="rounded-xl bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-700">
+                {profileError}
+              </p>
+            )}
             {savedMsg && (
               <p className="rounded-xl bg-emerald-50 px-3.5 py-2 text-xs font-medium text-emerald-700">
                 {savedMsg}
@@ -445,9 +493,10 @@ export function ProfileDrawer({
             )}
             <button
               type="submit"
-              className="min-h-[44px] w-full rounded-xl bg-sky-600 text-sm font-semibold text-white hover:bg-sky-700 cursor-pointer"
+              disabled={isSavingProfile}
+              className="min-h-[44px] w-full rounded-xl bg-sky-600 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
             >
-              Save Changes
+              {isSavingProfile ? 'Saving Changes...' : 'Save Changes'}
             </button>
           </form>
         )}

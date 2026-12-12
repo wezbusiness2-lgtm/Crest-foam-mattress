@@ -10,8 +10,8 @@ import {
   Gift,
   KeyRound,
   LogIn,
+  Mail,
   MessageCircle,
-  MessageSquare,
   RefreshCw,
   Send,
   ShieldCheck,
@@ -25,15 +25,17 @@ import {
   formatUGX,
 } from '../data/crestPlans';
 import { CrestBrandMark } from './CrestBrandMark';
+import { UgandaPhonePrefix } from './UgandaPhonePrefix';
 
 interface AuthScreenProps {
   isAdminLogin?: boolean;
   adminExists?: boolean | null;
   onExitAdminLogin?: () => void;
   onAuthenticate: (payload: {
-    mode: 'demo' | 'login' | 'register';
+    mode: 'login' | 'register';
     name: string;
     phone: string;
+    email?: string;
     password: string;
     referralCode: string;
   }) => Promise<{ ok: boolean; error?: string }>;
@@ -42,10 +44,12 @@ interface AuthScreenProps {
     phone: string;
     password: string;
   }) => Promise<{ ok: boolean; error?: string }>;
-  onRequestPasswordReset: (
-    phone: string
-  ) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onRequestPasswordReset: (payload: {
+    email: string;
+    phone: string;
+  }) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onConfirmPasswordReset: (payload: {
+    email: string;
     phone: string;
     code: string;
     newPassword: string;
@@ -79,6 +83,7 @@ export function AuthScreen({
   const [showResetPassword, setShowResetPassword] = useState(false);
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [referralCode, setReferralCode] = useState(urlRef);
@@ -142,6 +147,12 @@ export function AuthScreen({
       return;
     }
 
+    const cleanEmail = email.trim().toLowerCase();
+    if (effectiveMode === 'register' && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setError('Enter a valid email address for account recovery and password reset.');
+      return;
+    }
+
     const cleanReferralCode = referralCode.trim().toUpperCase().replace(/\s+/g, '');
     if (effectiveMode === 'register' && !cleanReferralCode) {
       setError('Enter your Sponsor Referral Code to register.');
@@ -154,6 +165,7 @@ export function AuthScreen({
       mode: effectiveMode,
       name: effectiveMode === 'register' ? name.trim() : 'Crest Investor',
       phone: cleanedPhone,
+      email: effectiveMode === 'register' ? cleanEmail : undefined,
       password,
       referralCode: effectiveMode === 'register' ? cleanReferralCode : '',
     });
@@ -170,14 +182,22 @@ export function AuthScreen({
     e.preventDefault();
     setError('');
     setResetNotice('');
+    const cleanEmail = email.trim().toLowerCase();
     const cleanedPhone = phone.replace(/\s+/g, '');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setError('Enter your registered email address.');
+      return;
+    }
     if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone)) {
-      setError('Enter your registered phone number (07XXXXXXXX or +2567XXXXXXXX).');
+      setError('Enter your registered phone number (7XXXXXXXX or 07XXXXXXXX).');
       return;
     }
 
     setIsSubmitting(true);
-    const res = await onRequestPasswordReset(cleanedPhone);
+    const res = await onRequestPasswordReset({
+      email: cleanEmail,
+      phone: cleanedPhone,
+    });
     setIsSubmitting(false);
 
     if (!res.ok) {
@@ -186,7 +206,7 @@ export function AuthScreen({
     }
     setResetNotice(
       res.message ||
-        'Reset request recorded. Contact Crest Foam Support to receive your 6-digit verification code.'
+        'Reset request recorded after matching email and phone number. Check your inbox or contact Crest Foam Support for your 6-digit verification code.'
     );
     setResetStep('confirm');
   };
@@ -196,9 +216,14 @@ export function AuthScreen({
     setError('');
     setResetNotice('');
 
+    const cleanEmail = email.trim().toLowerCase();
     const cleanedPhone = phone.replace(/\s+/g, '');
     const cleanedCode = resetCode.replace(/\s+/g, '');
 
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setError('Enter your registered email address.');
+      return;
+    }
     if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone)) {
       setError('Enter your registered Ugandan phone number.');
       return;
@@ -218,6 +243,7 @@ export function AuthScreen({
 
     setIsSubmitting(true);
     const res = await onConfirmPasswordReset({
+      email: cleanEmail,
       phone: cleanedPhone,
       code: cleanedCode,
       newPassword: resetNewPassword,
@@ -310,24 +336,36 @@ export function AuthScreen({
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-slate-600">
                 {resetStep === 'request'
-                  ? 'Request a 6-digit verification code for your registered phone number, then confirm with Crest Foam Support.'
-                  : 'Enter the 6-digit verification code issued for your account and choose a new password.'}
+                  ? 'Enter both your registered email address and phone number to receive a 6-digit password reset code.'
+                  : 'Verify your registered email and phone number with the 6-digit code, then choose a new password.'}
               </p>
 
               {resetStep === 'request' ? (
                 <form onSubmit={handleRequestResetSubmit} className="mt-4 space-y-3.5">
                   <div className="relative">
-                    <MessageSquare
+                    <Mail
                       className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
                       aria-hidden="true"
                     />
                     <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="Registered Email Address (e.g., name@gmail.com)"
+                      aria-label="Registered email address"
+                      className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex min-h-[48px] w-full overflow-hidden rounded-xl border border-slate-200 bg-white focus-within:border-sky-600">
+                    <UgandaPhonePrefix />
+                    <input
                       type="tel"
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
-                      placeholder="Registered Phone (07XXXXXXXX)"
+                      placeholder="7XXXXXXXX or 07XXXXXXXX"
                       aria-label="Registered phone number"
-                      className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                      className="min-h-[48px] w-full min-w-0 bg-transparent px-3 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none"
                     />
                   </div>
 
@@ -360,17 +398,29 @@ export function AuthScreen({
               ) : (
                 <form onSubmit={handleConfirmResetSubmit} className="mt-4 space-y-3.5">
                   <div className="relative">
-                    <MessageSquare
+                    <Mail
                       className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
                       aria-hidden="true"
                     />
                     <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="Registered Email Address (e.g., name@gmail.com)"
+                      aria-label="Registered email address"
+                      className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex min-h-[48px] w-full overflow-hidden rounded-xl border border-slate-200 bg-white focus-within:border-sky-600">
+                    <UgandaPhonePrefix />
+                    <input
                       type="tel"
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
-                      placeholder="Registered Phone (07XXXXXXXX)"
+                      placeholder="7XXXXXXXX or 07XXXXXXXX"
                       aria-label="Registered phone number"
-                      className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                      className="min-h-[48px] w-full min-w-0 bg-transparent px-3 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none"
                     />
                   </div>
 
@@ -556,20 +606,35 @@ export function AuthScreen({
                   </div>
                 )}
 
-                <div className="relative">
-                  <MessageSquare
-                    className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
-                    aria-hidden="true"
-                  />
+                <div className="flex min-h-[48px] w-full overflow-hidden rounded-xl border border-slate-200 bg-white focus-within:border-sky-600">
+                  <UgandaPhonePrefix />
                   <input
                     type="tel"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
-                    placeholder="07XXXXXXXX or +2567XXXXXXXX"
+                    placeholder="7XXXXXXXX or 07XXXXXXXX"
                     aria-label="Phone number"
-                    className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                    className="min-h-[48px] w-full min-w-0 bg-transparent px-3 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none"
                   />
                 </div>
+
+                {!isAdminLogin && effectiveMode === 'register' && (
+                  <div className="relative">
+                    <Mail
+                      className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-sky-600"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="Email Address (for password reset)"
+                      aria-label="Email address"
+                      className="min-h-[48px] w-full rounded-xl border border-slate-200 bg-white pr-4 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                    />
+                  </div>
+                )}
 
                 <div className="relative">
                   <KeyRound

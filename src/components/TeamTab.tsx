@@ -55,7 +55,6 @@ interface TeamTabProps {
   teamInvestmentTotal: number;
   claimedMilestoneIds: string[];
   dailyL1Sprint: DailyL1SprintSummary;
-  onSimulateReferral: () => void;
   onOpenRateSheet: () => void;
   onOpenCalculator: () => void;
 }
@@ -110,7 +109,6 @@ export function TeamTab({
   teamInvestmentTotal,
   claimedMilestoneIds,
   dailyL1Sprint,
-  onSimulateReferral,
   onOpenRateSheet,
   onOpenCalculator,
 }: TeamTabProps) {
@@ -177,14 +175,6 @@ export function TeamTab({
                 Copy link
               </>
             )}
-          </button>
-
-          <button
-            type="button"
-            onClick={onSimulateReferral}
-            className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl border border-white/25 bg-white/10 px-4 text-sm font-bold text-white transition-colors hover:bg-white/20 cursor-pointer"
-          >
-            Simulate L1 Partner (+25%)
           </button>
         </div>
       </div>

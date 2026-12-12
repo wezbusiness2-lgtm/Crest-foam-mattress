@@ -17,7 +17,7 @@ export function CrestBrandMark({ size = 'sm' }: CrestBrandMarkProps) {
       <img
         src="/assets/aistudio/image_b7938f35_23672b1f.jpg"
         alt="Crest Foam emblem"
-        className="h-full w-full origin-[50%_42%] scale-[3.2] object-contain select-none"
+        className="h-full w-full origin-[50%_40.5%] scale-[3.35] object-contain select-none"
       />
     </span>
   );

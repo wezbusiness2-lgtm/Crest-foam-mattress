@@ -67,6 +67,7 @@ interface InvestorAccount {
   role: 'investor' | 'admin';
   name: string;
   phone: string;
+  email?: string;
   passwordHash: string;
   inviteCode: string;
   balance: number;
@@ -98,6 +99,7 @@ interface PasswordResetRequest {
   accountId: string;
   memberName: string;
   memberPhone: string;
+  memberEmail?: string;
   codeHash: string;
   verificationCode: string;
   createdAt: string;
@@ -143,6 +145,7 @@ const OBPAY_BASE_URL = resolveObPayBaseUrl(process.env.OBPAY_BASE_URL);
 
 const accountsById = new Map<string, InvestorAccount>();
 const accountIdByPhone = new Map<string, string>();
+const accountIdByEmail = new Map<string, string>();
 const pendingPayments = new Map<string, PendingPayment>();
 const passwordResetRequests = new Map<string, PasswordResetRequest>();
 let obPaySubMerchantId = '';
@@ -207,6 +210,7 @@ function applyStorePayload(parsed: StorePayload, replaceExisting = false): void 
   if (replaceExisting) {
     accountsById.clear();
     accountIdByPhone.clear();
+    accountIdByEmail.clear();
     pendingPayments.clear();
     passwordResetRequests.clear();
   }
@@ -218,6 +222,9 @@ function applyStorePayload(parsed: StorePayload, replaceExisting = false): void 
       if (!acct || typeof acct.id !== 'string' || typeof acct.phone !== 'string') continue;
       accountsById.set(acct.id, acct);
       accountIdByPhone.set(normalizePhoneKey(acct.phone), acct.id);
+      if (typeof acct.email === 'string' && acct.email.trim()) {
+        accountIdByEmail.set(acct.email.trim().toLowerCase(), acct.id);
+      }
     }
   }
   if (Array.isArray(parsed.pendingPayments)) {
@@ -371,6 +378,44 @@ function verifyResetCodeHash(code: string, expectedHash: string): boolean {
   return crypto.timingSafeEqual(actualBuf, expectedBuf);
 }
 
+function normalizeEmail(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toLowerCase();
+  if (cleaned.length < 5 || cleaned.length > 120) return null;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleaned)) return null;
+  return cleaned;
+}
+
+async function sendPasswordResetEmail(params: {
+  to: string;
+  memberName: string;
+  code: string;
+}): Promise<boolean> {
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  if (!apiKey) return false;
+  const fromAddress =
+    process.env.EMAIL_FROM?.trim() || 'Crest Foam Support <onboarding@resend.dev>';
+  try {
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromAddress,
+        to: [params.to],
+        subject: 'Crest Foam Password Reset Verification Code',
+        text: `Hello ${params.memberName},\n\nYour Crest Foam password reset verification code is: ${params.code}\n\nThis code expires in 30 minutes. Enter this code along with your email and phone number on the Reset Password screen.`,
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
 function createPasswordResetRequest(account: InvestorAccount): PasswordResetRequest {
   const code = String(crypto.randomInt(100000, 1000000));
   const now = Date.now();
@@ -379,6 +424,7 @@ function createPasswordResetRequest(account: InvestorAccount): PasswordResetRequ
     accountId: account.id,
     memberName: account.name,
     memberPhone: account.phone,
+    memberEmail: account.email,
     codeHash: hashResetCode(code),
     verificationCode: code,
     createdAt: `Today · ${nowLabel()}`,
@@ -595,6 +641,7 @@ function serializeAccount(account: InvestorAccount) {
     role: account.role,
     name: account.name,
     phone: account.phone,
+    email: account.email ?? '',
     inviteCode: account.inviteCode,
     balance: account.balance,
     depositBalance: account.depositBalance,
@@ -956,21 +1003,15 @@ export async function createApiApp() {
   // Bootstrap or sign into investor session
   app.post('/api/auth/session', (req: Request, res: Response) => {
     const body = (req.body ?? {}) as {
-      mode?: 'demo' | 'login' | 'register';
+      mode?: 'login' | 'register';
       name?: string;
       phone?: string;
+      email?: string;
       password?: string;
       referralCode?: string;
     };
 
-    const mode = body.mode ?? 'login';
-
-    if (mode === 'demo') {
-      res.status(403).json({
-        error: 'Preview bypass is disabled. Register with a Sponsor Referral Code or sign in.',
-      });
-      return;
-    }
+    const mode = body.mode === 'register' ? 'register' : 'login';
 
     const rawPhone = typeof body.phone === 'string' ? body.phone.replace(/\s+/g, '') : '';
     const password = typeof body.password === 'string' ? body.password : '';
@@ -1005,6 +1046,16 @@ export async function createApiApp() {
     const cleanName = typeof body.name === 'string' ? body.name.trim() : '';
     if (cleanName.length < 2) {
       res.status(400).json({ error: 'Username is required to register.' });
+      return;
+    }
+
+    const cleanEmail = normalizeEmail(body.email);
+    if (!cleanEmail) {
+      res.status(400).json({ error: 'Enter a valid email address for password recovery.' });
+      return;
+    }
+    if (accountIdByEmail.has(cleanEmail)) {
+      res.status(409).json({ error: 'An account with this email address already exists.' });
       return;
     }
 
@@ -1043,6 +1094,7 @@ export async function createApiApp() {
       role: 'investor',
       name: cleanName,
       phone: rawPhone,
+      email: cleanEmail,
       passwordHash: hashPassword(password),
       inviteCode: generateSystemInviteCode(),
       balance: FUNDING_CONSTANTS.registrationBonus,
@@ -1069,6 +1121,7 @@ export async function createApiApp() {
     };
     accountsById.set(id, account);
     accountIdByPhone.set(phoneKey, id);
+    accountIdByEmail.set(cleanEmail, id);
 
     if (referrer) {
       referrer.referrals.unshift({
@@ -1087,54 +1140,78 @@ export async function createApiApp() {
     res.status(201).json({ token, account: serializeAccount(account) });
   });
 
-  app.post('/api/auth/password-reset/request', (req: Request, res: Response) => {
-    const body = (req.body ?? {}) as { phone?: string };
+  app.post('/api/auth/password-reset/request', async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as { email?: string; phone?: string };
+    const cleanEmail = normalizeEmail(body.email);
     const rawPhone = typeof body.phone === 'string' ? body.phone.replace(/\s+/g, '') : '';
+    if (!cleanEmail) {
+      res.status(400).json({ error: 'Enter your registered email address.' });
+      return;
+    }
     if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(rawPhone)) {
-      res.status(400).json({ error: 'Enter a valid Ugandan phone number (07XXXXXXXX or +2567XXXXXXXX).' });
+      res.status(400).json({ error: 'Enter a valid Ugandan phone number (7XXXXXXXX or 07XXXXXXXX).' });
       return;
     }
 
     const phoneKey = normalizePhoneKey(rawPhone);
     const existingId = accountIdByPhone.get(phoneKey) ?? accountIdByPhone.get(rawPhone);
     const account = existingId ? accountsById.get(existingId) : undefined;
+    const emailMatches = Boolean(
+      account &&
+        account.role !== 'admin' &&
+        account.email &&
+        account.email.trim().toLowerCase() === cleanEmail
+    );
 
-    if (account && account.role !== 'admin') {
+    let emailed = false;
+    if (account && emailMatches) {
       const existingReq = passwordResetRequests.get(account.id);
       const now = Date.now();
-      if (
+      const resetEntry =
         !existingReq ||
         existingReq.status !== 'pending' ||
         existingReq.expiresAtMs <= now ||
         now - existingReq.createdAtMs >= 15_000
-      ) {
-        createPasswordResetRequest(account);
-      }
+          ? createPasswordResetRequest(account)
+          : existingReq;
+      emailed = await sendPasswordResetEmail({
+        to: cleanEmail,
+        memberName: account.name,
+        code: resetEntry.verificationCode,
+      });
     }
 
     res.json({
       ok: true,
-      message:
-        'If an investor account matches that phone number, a 6-digit verification code has been issued to Crest Foam Support. Contact support to receive your code, then enter it below.',
+      emailed,
+      message: emailed
+        ? 'A 6-digit verification code has been sent to your registered email address. Enter it below with your email and phone number.'
+        : 'If an investor account matches both that email and phone number, a 6-digit verification code has been issued (sent via email if configured, or available from Crest Foam Support).',
     });
   });
 
   app.post('/api/auth/password-reset/confirm', (req: Request, res: Response) => {
     const body = (req.body ?? {}) as {
+      email?: string;
       phone?: string;
       code?: string;
       newPassword?: string;
     };
+    const cleanEmail = normalizeEmail(body.email);
     const rawPhone = typeof body.phone === 'string' ? body.phone.replace(/\s+/g, '') : '';
     const code = typeof body.code === 'string' ? body.code.replace(/\s+/g, '') : '';
     const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
 
+    if (!cleanEmail) {
+      res.status(400).json({ error: 'Enter your registered email address.' });
+      return;
+    }
     if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(rawPhone)) {
       res.status(400).json({ error: 'Enter a valid Ugandan phone number.' });
       return;
     }
     if (!/^\d{6}$/.test(code)) {
-      res.status(400).json({ error: 'Enter the 6-digit verification code provided by support.' });
+      res.status(400).json({ error: 'Enter the 6-digit verification code.' });
       return;
     }
     if (newPassword.trim().length < 6 || newPassword.length > 128) {
@@ -1146,8 +1223,13 @@ export async function createApiApp() {
     const existingId = accountIdByPhone.get(phoneKey) ?? accountIdByPhone.get(rawPhone);
     const account = existingId ? accountsById.get(existingId) : undefined;
 
-    if (!account || account.role === 'admin') {
-      res.status(400).json({ error: 'Invalid or expired password reset verification code.' });
+    if (
+      !account ||
+      account.role === 'admin' ||
+      !account.email ||
+      account.email.trim().toLowerCase() !== cleanEmail
+    ) {
+      res.status(400).json({ error: 'Email address and phone number do not match an investor account.' });
       return;
     }
 
@@ -1217,12 +1299,29 @@ export async function createApiApp() {
       res.status(404).json({ error: 'Account not found.' });
       return;
     }
-    const body = (req.body ?? {}) as { name?: string; phone?: string };
+    const body = (req.body ?? {}) as { name?: string; phone?: string; email?: string };
     const nextName = typeof body.name === 'string' ? body.name.trim() : '';
     const nextPhone = typeof body.phone === 'string' ? body.phone.trim() : '';
+    const nextEmail = typeof body.email === 'string' && body.email.trim() ? normalizeEmail(body.email) : undefined;
     if (nextName.length < 2 || nextPhone.length < 9) {
-      res.status(400).json({ error: 'Provide a valid name and phone number.' });
+      res.status(400).json({ error: 'Provide a valid username and phone number.' });
       return;
+    }
+    if (typeof body.email === 'string' && body.email.trim() && !nextEmail) {
+      res.status(400).json({ error: 'Enter a valid email address.' });
+      return;
+    }
+    if (nextEmail) {
+      const existingEmailOwner = accountIdByEmail.get(nextEmail);
+      if (existingEmailOwner && existingEmailOwner !== account.id) {
+        res.status(409).json({ error: 'This email address is already linked to another account.' });
+        return;
+      }
+      if (account.email) {
+        accountIdByEmail.delete(account.email.trim().toLowerCase());
+      }
+      account.email = nextEmail;
+      accountIdByEmail.set(nextEmail, account.id);
     }
     account.name = nextName;
     account.phone = nextPhone;
@@ -1485,48 +1584,6 @@ export async function createApiApp() {
     res.json({
       account: serializeAccount(account),
       collected: target.plan.dailyIncome,
-      pendingVerification: false,
-    });
-  });
-
-  app.post('/api/referrals/simulate', requireAuth, requireInvestor, (req: AuthenticatedRequest, res: Response) => {
-    const account = accountsById.get(req.accountId!);
-    if (!account) {
-      res.status(404).json({ error: 'Account not found.' });
-      return;
-    }
-    const samplePlan = VIP_PLANS[3];
-    const earned = samplePlan.investAmount * FUNDING_CONSTANTS.level1CommissionRate;
-    const refId = `ref-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
-    account.balance += earned;
-    account.referralEarnings += earned;
-    account.referrals.unshift({
-      id: refId,
-      name: `Partner #${account.referrals.length + 1}`,
-      level: 1,
-      planLevel: samplePlan.level,
-      commissionEarned: earned,
-      date: `Today · ${nowLabel()}`,
-      isActive: true,
-    });
-    account.transactions.unshift({
-      id: `tx-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
-      type: 'referral',
-      label: `L1 Referral Commission (25% · ${samplePlan.level})`,
-      amount: earned,
-      timestamp: `Today · ${nowLabel()}`,
-      channel: 'Level 1 Team',
-      status: 'Credited After Purchase',
-      verificationState: 'verified',
-      referralId: refId,
-    });
-    const sprintBonusAwarded = recordActiveL1SprintForSponsor(account, refId);
-    const unlockedMilestones = awardTeamMilestonesIfEligible(account);
-    res.json({
-      account: serializeAccount(account),
-      earned,
-      sprintBonusAwarded,
-      unlockedMilestones,
       pendingVerification: false,
     });
   });
@@ -2484,6 +2541,7 @@ export async function createApiApp() {
         id: inv.id,
         name: inv.name,
         phone: inv.phone,
+        email: inv.email ?? '',
         inviteCode: inv.inviteCode,
         referredByName: sponsor ? sponsor.name : null,
         balance: inv.balance,
@@ -2550,6 +2608,7 @@ export async function createApiApp() {
         accountId: r.accountId,
         memberName: r.memberName,
         memberPhone: r.memberPhone,
+        memberEmail: r.memberEmail ?? '',
         verificationCode: r.verificationCode,
         createdAt: r.createdAt,
         expiresAtMs: r.expiresAtMs,
@@ -2889,10 +2948,12 @@ export async function createApiApp() {
       const body = (req.body ?? {}) as {
         name?: string;
         phone?: string;
+        email?: string;
         password?: string;
       };
       const cleanName = typeof body.name === 'string' ? body.name.trim() : '';
       const rawPhone = typeof body.phone === 'string' ? body.phone.trim() : '';
+      const rawEmail = typeof body.email === 'string' ? body.email.trim() : '';
       const password = typeof body.password === 'string' ? body.password : '';
 
       if (cleanName.length < 2 || cleanName.length > 80) {
@@ -2902,6 +2963,15 @@ export async function createApiApp() {
       const cleanedPhone = rawPhone.replace(/\s+/g, '');
       if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone)) {
         res.status(400).json({ error: 'Enter a valid Ugandan phone number (07XXXXXXXX or +2567XXXXXXXX).' });
+        return;
+      }
+      const cleanEmail = rawEmail ? normalizeEmail(rawEmail) : undefined;
+      if (rawEmail && !cleanEmail) {
+        res.status(400).json({ error: 'Enter a valid email address.' });
+        return;
+      }
+      if (cleanEmail && accountIdByEmail.has(cleanEmail)) {
+        res.status(409).json({ error: 'An account with this email address already exists.' });
         return;
       }
       if (password.trim().length < 4 || password.length > 128) {
@@ -2921,6 +2991,7 @@ export async function createApiApp() {
         role: 'investor',
         name: cleanName,
         phone: cleanedPhone,
+        email: cleanEmail ?? undefined,
         passwordHash: hashPassword(password),
         inviteCode: generateSystemInviteCode(),
         balance: FUNDING_CONSTANTS.registrationBonus,
@@ -2948,6 +3019,9 @@ export async function createApiApp() {
 
       accountsById.set(id, account);
       accountIdByPhone.set(phoneKey, id);
+      if (cleanEmail) {
+        accountIdByEmail.set(cleanEmail, id);
+      }
 
       admin.referrals.unshift({
         id: `ref-${Date.now()}`,
@@ -3174,6 +3248,11 @@ export async function createApiApp() {
       for (const [key, acctId] of accountIdByPhone.entries()) {
         if (acctId === target.id) {
           accountIdByPhone.delete(key);
+        }
+      }
+      for (const [emailKey, acctId] of accountIdByEmail.entries()) {
+        if (acctId === target.id) {
+          accountIdByEmail.delete(emailKey);
         }
       }
       res.json({

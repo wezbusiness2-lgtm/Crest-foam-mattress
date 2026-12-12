@@ -155,7 +155,7 @@ export function ExplorePlansTab({
                     onClick={() => onOpenCalculator(plan)}
                     className="min-h-[50px] flex-1 rounded-xl border-2 border-slate-200 bg-white px-4 text-base font-extrabold text-slate-800 hover:bg-slate-50 cursor-pointer"
                   >
-                    Simulate
+                    Calculate
                   </button>
                   <button
                     type="button"

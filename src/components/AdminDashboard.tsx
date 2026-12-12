@@ -67,6 +67,7 @@ export interface AdminInvestorRecord {
   id: string;
   name: string;
   phone: string;
+  email?: string;
   inviteCode: string;
   referredByName?: string | null;
   balance: number;
@@ -88,6 +89,7 @@ export interface InvitedMemberResult {
   id: string;
   name: string;
   phone: string;
+  email?: string;
   inviteCode: string;
 }
 
@@ -103,6 +105,7 @@ export interface PasswordResetRequestRecord {
   accountId: string;
   memberName: string;
   memberPhone: string;
+  memberEmail?: string;
   verificationCode: string;
   createdAt: string;
   expiresAtMs: number;
@@ -130,6 +133,7 @@ interface AdminDashboardProps {
   onInviteMember: (payload: {
     name: string;
     phone: string;
+    email?: string;
     password: string;
   }) => Promise<{ ok: boolean; invitedMember?: InvitedMemberResult; error?: string }>;
   onGrantBonus: (investorId: string, amount: number, reason: string) => Promise<void>;
@@ -185,6 +189,7 @@ export function AdminDashboard({
   const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [inviteName, setInviteName] = useState('');
   const [invitePhone, setInvitePhone] = useState('');
+  const [inviteEmail, setInviteEmail] = useState('');
   const [invitePassword, setInvitePassword] = useState('');
   const [inviteError, setInviteError] = useState('');
   const [lastInvitedMember, setLastInvitedMember] = useState<InvitedMemberResult | null>(null);
@@ -229,12 +234,17 @@ export function AdminDashboard({
 
     const cleanName = inviteName.trim();
     const cleanedPhone = invitePhone.replace(/\s+/g, '');
+    const cleanEmail = inviteEmail.trim().toLowerCase();
     if (cleanName.length < 2) {
       setInviteError('Enter the member username (at least 2 characters).');
       return;
     }
     if (!/^(\+?256|0)?7\d{8}$|^\+?\d{9,13}$/.test(cleanedPhone)) {
       setInviteError('Enter a valid Ugandan phone number (07XXXXXXXX or +2567XXXXXXXX).');
+      return;
+    }
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setInviteError('Enter a valid email address or leave email blank.');
       return;
     }
     if (invitePassword.trim().length < 4) {
@@ -246,6 +256,7 @@ export function AdminDashboard({
       const result = await onInviteMember({
         name: cleanName,
         phone: cleanedPhone,
+        email: cleanEmail || undefined,
         password: invitePassword,
       });
       if (!result.ok) {
@@ -254,6 +265,7 @@ export function AdminDashboard({
       }
       setInviteName('');
       setInvitePhone('');
+      setInviteEmail('');
       setInvitePassword('');
       if (result.invitedMember) {
         setLastInvitedMember(result.invitedMember);
@@ -284,6 +296,7 @@ export function AdminDashboard({
       return (
         inv.name.toLowerCase().includes(q) ||
         inv.phone.toLowerCase().includes(q) ||
+        (inv.email ? inv.email.toLowerCase().includes(q) : false) ||
         inv.inviteCode.toLowerCase().includes(q)
       );
     });
@@ -449,6 +462,9 @@ export function AdminDashboard({
                       <p className="mt-0.5 font-mono text-[11px] font-bold text-slate-600">
                         {inv.phone}
                       </p>
+                      {inv.email && (
+                        <p className="mt-0.5 text-[11px] font-semibold text-sky-800">{inv.email}</p>
+                      )}
                     </td>
                     <td className="px-4 py-3 align-middle">
                       <p className="font-mono font-extrabold text-sky-800">{inv.inviteCode}</p>
@@ -792,7 +808,9 @@ export function AdminDashboard({
                 <div>
                   <p className="text-sm font-bold text-slate-900">{reqItem.memberName}</p>
                   <p className="font-mono text-xs text-slate-600">
-                    {reqItem.memberPhone} · Requested {reqItem.createdAt}
+                    {reqItem.memberPhone}
+                    {reqItem.memberEmail ? ` · ${reqItem.memberEmail}` : ''} · Requested{' '}
+                    {reqItem.createdAt}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -910,7 +928,7 @@ export function AdminDashboard({
               welcome bonus, or share the invite link so they can self-register.
             </p>
 
-            <form onSubmit={handleInviteSubmit} className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <form onSubmit={handleInviteSubmit} className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <input
                 type="text"
                 value={inviteName}
@@ -928,6 +946,14 @@ export function AdminDashboard({
                 className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3.5 font-mono text-xs font-medium text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-sky-600 focus:bg-white focus:outline-none"
               />
               <input
+                type="email"
+                value={inviteEmail}
+                onChange={(e) => setInviteEmail(e.target.value)}
+                placeholder="Member Email (for password reset)"
+                aria-label="Invited member email"
+                className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:bg-white focus:outline-none"
+              />
+              <input
                 type="password"
                 value={invitePassword}
                 onChange={(e) => setInvitePassword(e.target.value)}
@@ -935,7 +961,7 @@ export function AdminDashboard({
                 aria-label="Invited member initial password"
                 className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:bg-white focus:outline-none"
               />
-              <div className="sm:col-span-3 flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 pt-1">
                 <span className="text-[11px] text-slate-500">
                   Member can sign in immediately with phone &amp; password.
                 </span>
@@ -1130,7 +1156,7 @@ export function AdminDashboard({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search investor by name, phone, or invite code..."
+            placeholder="Search investor by name, email, phone, or invite code..."
             aria-label="Search investors"
             className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 pr-4 pl-10 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:bg-white focus:outline-none"
           />
@@ -1208,7 +1234,8 @@ export function AdminDashboard({
                       )}
                     </div>
                     <p className="mt-1 font-mono text-xs text-slate-500">
-                      {investor.phone} · Invite: {investor.inviteCode}
+                      {investor.phone}
+                      {investor.email ? ` · ${investor.email}` : ''} · Invite: {investor.inviteCode}
                       {investor.referredByName ? ` · Invited by: ${investor.referredByName}` : ''} · Joined:{' '}
                       {investor.createdAt}
                     </p>
